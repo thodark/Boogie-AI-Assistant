@@ -8,7 +8,7 @@
 Powered by Gemini Live API, a 60 FPS 3D Liquid Glass GLSL orb, interactive Study Visual board, and Document Studio.
 
 <p>
-  <a href="https://github.com/thodark/Boogie-AI-Assistant/releases/latest"><strong>Download v0.5.0</strong></a>
+  <a href="https://github.com/thodark/Boogie-AI-Assistant/releases/latest"><strong>Download v0.6.0</strong></a>
   &nbsp;·&nbsp;
   <a href="https://thodark.github.io/Boogie-AI-Assistant/">Website &amp; Guide (VI / EN)</a>
   &nbsp;·&nbsp;
@@ -30,7 +30,7 @@ Powered by Gemini Live API, a 60 FPS 3D Liquid Glass GLSL orb, interactive Study
 
 <img src="assets/screenshot.png" alt="Boogie 3D Liquid Glass Orb Interface" width="100%" />
 
-<sub><code>~137 ms</code> cold start &nbsp;·&nbsp; <code>~580 ms</code> audio TTFB &nbsp;·&nbsp; <code>~33 MB</code> private RAM &nbsp;·&nbsp; <code>46</code> native Windows tools &nbsp;·&nbsp; zero runtime required</sub>
+<sub><code>~137 ms</code> cold start &nbsp;·&nbsp; <code>~580 ms</code> audio TTFB &nbsp;·&nbsp; <code>~33 MB</code> private RAM &nbsp;·&nbsp; <code>47</code> native Windows tools &nbsp;·&nbsp; zero runtime required</sub>
 
 </div>
 
@@ -46,7 +46,8 @@ Boogie is a single-binary Windows voice assistant written from scratch in **pure
 | **Study Visual & Art Study** | Toggleable split-screen teaching board (`study_board`): `< 50 ms` instant zero-quota direct rendering, Sticky Teaching Mode, step-by-step reveal, 2D Math/Physics graphs, flowcharts/mindmaps, highlighted code, **Art Study** (Rule of Thirds, B&W Value Study, pixel HEX palette, animated Live Sketch Replay), and 1-click PDF/Word export. |
 | **Study Brain (Grade 1 → Uni)** | **Smart Hybrid routing** (`study_solve`): instant `~1.3 s` Direct Crisp Live Vision (`1920px Q90`, 0 REST quota) for quizzes, IT, English & theory, and verified sign-checking `gemini-2.5-flash` thinking (`~2.5–4 s`, hard `12 s` cap + 0 ms fallback) for Math, Physics, Chemistry & work-checking — with a `~25 ms` shutter beep so you can `Alt+Tab` right away. |
 | **Document Studio** | Generates UTF-8 study guides, practice exams with separate answer keys, structured notes, and formula-driven Excel sheets (`=SUM`, `=AVERAGE`) in **PDF**, **Word (`.docx`)**, and **Excel (`.xlsx`)** — no Microsoft Office needed (`.pptx` intentionally excluded). |
-| **46 Native Windows Tools** | App launcher (Win32 / Start Menu / Registry), real browser automation, screen vision, system controls, reminders, timers, YouTube media, Steam library, PDF/Excel reader, clipboard, and reversible `undo`. |
+| **Native Windows Camera & Live PiP** | Zero-dependency Windows Media Foundation webcam capture (`camera_look` + instant LED-off release), Dock **Live Camera** toggle with mirrored floating PiP preview (auto-dodges Study Visual), speech-gated + motion-diff streaming, and `source="camera"` support for Study Brain & Art Study. |
+| **47 Native Windows Tools** | App launcher (Win32 / Start Menu / Registry), real browser automation, screen & webcam vision, system controls, reminders, timers, YouTube media, Steam library, PDF/Excel reader, clipboard, and reversible `undo`. |
 | **Persistent Smart Memory** | Stores settings, API key, and long-term memory in `%APPDATA%\Boogie\` so upgrading to a newer versioned `.exe` never loses data. Supports Vietnamese diacritic-tolerant search and an in-app Memory Manager. |
 
 ---
@@ -57,8 +58,8 @@ No Rust, Python, or installer required. Grab the latest Windows 10 / 11 (64-bit)
 
 | Artifact | Size | Contents | Link |
 | :--- | :---: | :--- | :--- |
-| **`Boogie-v0.5.0-Windows-x64.zip`** | `11.9 MB` | **Recommended** — `Boogie-v0.5.0.exe`, config template, `README.md`, `LICENSE` | [Download ZIP](https://github.com/thodark/Boogie-AI-Assistant/releases/latest/download/Boogie-v0.5.0-Windows-x64.zip) |
-| **`Boogie-v0.5.0.exe`** | `32.2 MB` | Standalone portable executable with embedded Windows version info | [Download EXE](https://github.com/thodark/Boogie-AI-Assistant/releases/latest/download/Boogie-v0.5.0.exe) |
+| **`Boogie-v0.6.0-Windows-x64.zip`** | `12.0 MB` | **Recommended** — `Boogie-v0.6.0.exe`, config template, `README.md`, `LICENSE` | [Download ZIP](https://github.com/thodark/Boogie-AI-Assistant/releases/latest/download/Boogie-v0.6.0-Windows-x64.zip) |
+| **`Boogie-v0.6.0.exe`** | `32.6 MB` | Standalone portable executable with embedded Windows version info | [Download EXE](https://github.com/thodark/Boogie-AI-Assistant/releases/latest/download/Boogie-v0.6.0.exe) |
 | **`SHA256SUMS.txt`** | `182 B` | Official SHA-256 release checksums | [View Checksums](https://github.com/thodark/Boogie-AI-Assistant/releases/latest/download/SHA256SUMS.txt) |
 
 ---
@@ -66,7 +67,7 @@ No Rust, Python, or installer required. Grab the latest Windows 10 / 11 (64-bit)
 ## Quick Start
 
 1. **Get a free Gemini API key** at [Google AI Studio](https://aistudio.google.com/apikey) (`AIza...`).
-2. **Launch `Boogie-v0.5.0.exe`** (extract the ZIP anywhere, or run the standalone `.exe`).
+2. **Launch `Boogie-v0.6.0.exe`** (extract the ZIP anywhere, or run the standalone `.exe`).
 3. **Complete Setup** — paste your key, pick a graphics tier (`Low` for integrated GPUs, `High` for dedicated GPUs), choose a theme & voice, and click **Save & Connect**.
 
 Your API key and memories are stored locally in `%APPDATA%\Boogie\` and only connect directly to Google's Gemini endpoints. Open the top-right **Settings** gear anytime to hot-reload settings without restarting.
@@ -77,7 +78,7 @@ Your API key and memories are stored locally in `%APPDATA%\Boogie\` and only con
 - **Windows SmartScreen:** Because open-source releases are not signed with a paid EV certificate, Windows may show *"Windows protected your PC"*. Verify the SHA-256 hash below, then click **More info → Run anyway**.
 - **Verify Checksum (PowerShell):**
   ```powershell
-  Get-FileHash .\Boogie-v0.5.0-Windows-x64.zip -Algorithm SHA256
+  Get-FileHash .\Boogie-v0.6.0-Windows-x64.zip -Algorithm SHA256
   ```
 - **Upgrade Persistence & USB Portable Mode:** By default, Boogie stores `api_keys.json`, `memory.json`, `long_term.json`, and `boogie.log` in `%APPDATA%\Boogie\` (automatically migrating legacy `v0.1–v0.3` files from `<exe_dir>\config\` on first launch). Create an empty `portable.txt` next to the `.exe` if you prefer local `<exe_dir>\config\` storage.
 - **Diagnostics:** Set `RUST_LOG=boogie=debug` for verbose trace logging (defaults to `boogie=info`).
@@ -95,6 +96,7 @@ Boogie responds naturally in **English** and **Vietnamese** — no rigid command
 | **Study Visual** | *"Enter teaching mode and plot y = x^2 - 2x - 3 step by step on the board."* |
 | **Art Study** | *"Open Study Visual and analyze the composition, values, palette, and sketch steps of the painting on my screen."* |
 | **Study Brain** | *"Solve question 3 on my screen"* or *"I snipped a math problem with Win+Shift+S — check my steps in the clipboard."* |
+| **Camera / Webcam** | *"Look at me through the camera"* or *"Check the math problem on the paper I'm holding up to the webcam."* |
 | **Document Studio** | *"Create a 10-question Calculus midterm practice exam with an answer key as a PDF."* |
 | **Excel Formulas** | *"Build a monthly student budget spreadsheet in Excel with SUM and AVERAGE formulas."* |
 | **Desktop & Memory** | *"Open VS Code and Spotify, dim the screen a bit, and remember my project deadline is Friday."* |
@@ -111,7 +113,7 @@ Measured on Windows 10/11 x64 (`target/release/boogie.exe`, active WASAPI audio 
 | **First Audio Byte (TTFB)** | **`~580 ms`** | ~2.2 – 4.5 s | ~2.5 – 5.0 s |
 | **Private RAM** | **`~33 MB`** | ~240 – 380 MB | ~450 – 800+ MB |
 | **Total Working Set** | **`~61 MB`** | ~300 – 450 MB | ~550 – 1,000+ MB |
-| **Distributable Size** | **`32.2 MB`** (1 file) | 350+ MB (folder) | 250 – 600 MB (folder) |
+| **Distributable Size** | **`32.6 MB`** (1 file) | 350+ MB (folder) | 250 – 600 MB (folder) |
 | **Runtime Dependencies** | **None** | Python + Qt DLLs | Bundled Chromium + Node |
 
 <img src="assets/perf_comparison.svg" alt="Startup Speed, RAM, and Disk Footprint Comparison" width="100%" />
@@ -142,7 +144,7 @@ flowchart LR
     Mic["WASAPI Mic (16 kHz)"] --> DSP["DSP & Echo Guard"]
     DSP --> WS["Gemini Live WebSocket"]
     WS --> Speaker["WASAPI Speaker (24 kHz)"]
-    WS <--> Worker["Isolated Tool Worker\n(46 Native Tools)"]
+    WS <--> Worker["Isolated Tool Worker\n(47 Native Tools)"]
     Worker <--> Gate["Confirm Gate,\nSave As Picker & Audit Log"]
     DSP --> GUI["Frameless egui Window"]
     WS --> GUI
@@ -158,6 +160,12 @@ flowchart LR
 ---
 
 ## Changelog
+
+### [`v0.6.0`](https://github.com/thodark/Boogie-AI-Assistant/releases/tag/v0.6.0) — 2026-12-03
+- **Native Windows Camera & Live PiP (`camera.rs`, `actions/camera.rs`, `gui.rs`):** Added zero-dependency Windows Media Foundation webcam capture with on-demand `camera_look` (auto-exposure warmup + instant LED-off release), Dock **Live Camera** toggle with mirrored floating PiP preview (auto-dodges Study Visual), privacy toggle + camera device selector in Settings, and `source="camera"` support across `study_solve` & `study_board` (including paper homework & physical Art Study).
+- **Ultra-Low-Latency Streaming & Context Compression (`camera.rs`, `gemini.rs`):** Added Gemini Live `contextWindowCompression` (`16K` trigger / `8K` sliding window) and speech-gated + motion-diff throttled Live Camera streaming — keeping tool-to-voice response times fast and constant (`~0.8–1.8 s`) even during multi-minute Live Camera sessions.
+- **Study Visual Reliability & Rendering Polish (`study_visual.rs`, `actions/study.rs`):** Added lenient LLM JSON sanitizer (LaTeX backslashes, raw newlines, trailing commas), automatic `code` block recovery, duplicate step-number stripping (`1. 1.` → `1.`), auto-inferred topics, 4-model free-tier REST fallback cascade, and seamless Step-2 Direct Board recovery so the board never silently stalls or refuses to open.
+- **Audio Selector, Live Mic Meter & Stability Guards (`audio.rs`, `echo.rs`, `main.rs`, `config.rs`, `prompt.txt`):** Exact-match-first WASAPI device matching + real-time **Mic Level** bar in Settings; code-level + prompt **Vision Loop Breaker** stopping duplicate `study_solve`/`screen_process` loops; tool-forbidding camera/screen 0-audio nudge; headset baseline-noise barge-in guard (`BARGE_IN_MIN_LEVEL = 0.11`) eliminating spurious mid-reply `audioStreamEnd`; and stricter memory/language rules preventing noisy STT overwrites.
 
 ### [`v0.5.0`](https://github.com/thodark/Boogie-AI-Assistant/releases/tag/v0.5.0) — 2026-11-26
 - **Universal Research → Confirm → Generate Exam Workflow (`prompt.txt`, `documents.rs`):** For ANY subject, university course, or certification, Boogie now researches the real official exam format via `web_search` first, summarizes the sections found (or asks openly when lecturer/school-specific), invites you to add/customize sections & confirm PDF/Word/Excel, and passes the confirmed blueprint via the new `exam_structure` parameter.
@@ -242,13 +250,14 @@ powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 └── src/
     ├── main.rs              # Supervisor, non-blocking tool worker & session loop
     ├── gui.rs               # Frameless Obsidian UI, Progress Card, Settings & Drawer
+    ├── camera.rs            # Native Windows Media Foundation webcam capture, PiP & live streaming
     ├── orb_shader.rs        # 3-tier GLSL 3D Liquid Glass orb shader
     ├── study_visual.rs      # Split-screen Study Visual board, 2D plotter & Art Study engine
     ├── gemini.rs            # Gemini Live WebSocket client (audio + vision)
     ├── audio.rs / dsp.rs    # WASAPI audio, FFT visemes & echo guard (echo.rs)
     ├── confirm.rs / util.rs # Permission tiers, SSRF & prompt-injection guards
     ├── config.rs / memory.rs# Persistent %APPDATA% storage & Vietnamese smart memory
-    └── actions/             # 19 modules implementing 46 tools (incl. documents.rs & study.rs)
+    └── actions/             # 20 modules implementing 47 tools (incl. camera.rs, documents.rs & study.rs)
 ```
 
 **Core Crates:** `eframe`/`egui` 0.31 · `glow` · `tokio` · `tokio-tungstenite` · `cpal` · `rustfft` · `windows` · `screenshots` · `chromiumoxide` · `docx-rs` · `rust_xlsxwriter` · `rfd` · `reqwest` · `axum` · `ring`

@@ -273,6 +273,10 @@ pub struct ApiConfig {
     #[serde(default)]
     pub output_device: Option<String>,
     #[serde(default)]
+    pub camera_enabled: Option<bool>,
+    #[serde(default)]
+    pub camera_device: Option<String>,
+    #[serde(default)]
     pub push_to_talk: Option<bool>,
     #[serde(default)]
     pub brief_enabled: Option<bool>,
@@ -413,6 +417,10 @@ impl ApiConfig {
     pub fn study_visual_enabled(&self) -> bool {
         self.study_visual_enabled.unwrap_or(true)
     }
+
+    pub fn camera_enabled(&self) -> bool {
+        self.camera_enabled.unwrap_or(true)
+    }
 }
 
 pub fn load_system_prompt() -> String {
@@ -473,9 +481,9 @@ pub fn describe_limits(has_vision: bool, has_mic: bool) -> String {
     ];
     if has_vision {
         out.push(
-            "- Your sight is not continuous. You see nothing until you call a \
-             vision tool (study_solve / screen_process), and then only that \
-             single frame at that moment — you cannot continuously watch the screen."
+            "- Your sight is not continuous by default: call a vision tool (study_solve, \
+             screen_process, or camera_look) for a crisp frame, unless the user explicitly \
+             turned on Live Camera mode (~1 FPS stream)."
                 .to_string(),
         );
     } else {
@@ -564,14 +572,15 @@ pub fn build_full_prompt(
         "[LANGUAGE]\n\
          Your last known language preference is: {saved_language}.\n\
          RULES:\n\
-         1. ALWAYS reply in whatever language the user is currently speaking to you.\n\
+         1. ALWAYS reply in whatever language the user is clearly speaking to you.\n\
          2. If the user speaks Vietnamese, reply in Vietnamese. If English, reply in English. \
-         If Korean, reply in Korean. Match their language exactly.\n\
-         3. If the user explicitly asks you to speak a specific language (e.g. \"nói tiếng Anh đi\", \
-         \"speak English\", \"한국어로 말해줘\"), switch to that language immediately \
-         AND silently save it using save_memory with category=\"identity\", key=\"language\", \
-         value=\"<the language>\".\n\
-         4. NEVER switch languages on your own. Only switch when the user switches or asks you to.\n\
+         If Korean, reply in Korean. Match their language cleanly.\n\
+         3. ONLY call save_memory with category=\"identity\", key=\"language\" when the user \
+         EXPLICITLY asks to switch languages in clear words (e.g. \"từ giờ nói tiếng Anh đi\", \
+         \"switch to English\", \"한국어로 말해줘\").\n\
+         4. NEVER switch languages or overwrite identity/language due to ambient background noise, \
+         1–2 garbled STT words in another script/language (e.g. accidental Spanish, Hindi, Chinese, \
+         Japanese, or Portuguese noise), or casual loanwords — ignore noisy hallucinations and stay in {saved_language}.\n\
          5. When in doubt, use {saved_language}.\n"
     );
 
@@ -668,6 +677,8 @@ mod tests {
         assert_eq!(cfg.color_theme(), ColorTheme::Obsidian);
         assert_eq!(cfg.study_brain_mode(), StudyBrainMode::Auto);
         assert!(cfg.study_visual_enabled());
+        assert!(cfg.camera_enabled());
+        assert!(cfg.camera_device.is_none());
     }
 
     #[test]

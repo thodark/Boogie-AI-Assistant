@@ -73,6 +73,8 @@ struct SetupForm {
     user_name: String,
     input_device: String,
     output_device: String,
+    camera_enabled: bool,
+    camera_device: String,
     push_to_talk: bool,
     proactive_audio: bool,
     auto_memory_consolidation: bool,
@@ -80,6 +82,7 @@ struct SetupForm {
     study_visual_enabled: bool,
     available_inputs: Vec<String>,
     available_outputs: Vec<String>,
+    available_cameras: Vec<String>,
     memory_filter: String,
     memory_rows: Vec<crate::memory::MemoryRow>,
     recent_sessions: Vec<crate::memory::SessionSummary>,
@@ -88,7 +91,7 @@ struct SetupForm {
 }
 
 impl SetupForm {
-    fn new_setup(initial_error: Option<String>) -> Self {
+    fn new_setup(initial_error: Option<String>, available_cameras: Vec<String>) -> Self {
         let available_inputs = crate::audio::list_input_devices()
             .into_iter()
             .map(|(n, _)| n)
@@ -110,6 +113,8 @@ impl SetupForm {
             user_name: String::new(),
             input_device: String::new(),
             output_device: String::new(),
+            camera_enabled: true,
+            camera_device: String::new(),
             push_to_talk: false,
             proactive_audio: true,
             auto_memory_consolidation: true,
@@ -117,6 +122,7 @@ impl SetupForm {
             study_visual_enabled: true,
             available_inputs,
             available_outputs,
+            available_cameras,
             memory_filter: String::new(),
             memory_rows: Vec::new(),
             recent_sessions: Vec::new(),
@@ -125,7 +131,7 @@ impl SetupForm {
         }
     }
 
-    fn from_config(cfg: Option<&ApiConfig>) -> Self {
+    fn from_config(cfg: Option<&ApiConfig>, available_cameras: Vec<String>) -> Self {
         let available_inputs = crate::audio::list_input_devices()
             .into_iter()
             .map(|(n, _)| n)
@@ -147,6 +153,8 @@ impl SetupForm {
             user_name: base.user_name.clone().unwrap_or_default(),
             input_device: base.input_device.clone().unwrap_or_default(),
             output_device: base.output_device.clone().unwrap_or_default(),
+            camera_enabled: base.camera_enabled(),
+            camera_device: base.camera_device.clone().unwrap_or_default(),
             push_to_talk: base.push_to_talk(),
             proactive_audio: base.proactive_audio(),
             auto_memory_consolidation: base.auto_memory_consolidation(),
@@ -154,6 +162,7 @@ impl SetupForm {
             study_visual_enabled: base.study_visual_enabled(),
             available_inputs,
             available_outputs,
+            available_cameras,
             memory_filter: String::new(),
             memory_rows: crate::memory::list_memory_rows(),
             recent_sessions: crate::memory::load_recent_sessions(10),
@@ -241,6 +250,11 @@ pub struct BoogieGui {
     confirm_tx: mpsc::Sender<ConfirmResponse>,
     interrupt_tx: mpsc::Sender<()>,
     config_tx: mpsc::Sender<ApiConfig>,
+    camera_handle: crate::camera::CameraHandle,
+    camera_enabled: bool,
+    camera_live: bool,
+    camera_texture: Option<egui::TextureHandle>,
+    last_camera_seq: u64,
     current_cfg: Option<ApiConfig>,
     muted: bool,
     push_to_talk: bool,
@@ -270,6 +284,7 @@ impl BoogieGui {
         confirm_tx: mpsc::Sender<ConfirmResponse>,
         interrupt_tx: mpsc::Sender<()>,
         config_tx: mpsc::Sender<ApiConfig>,
+        camera_handle: crate::camera::CameraHandle,
         initial_cfg: Option<ApiConfig>,
         initial_cfg_err: Option<String>,
     ) -> Self {
@@ -307,7 +322,10 @@ impl BoogieGui {
                 });
 
         let ptt = shared.try_lock().map(|s| s.push_to_talk).unwrap_or(false);
-        let setup_form = initial_cfg_err.map(|e| SetupForm::new_setup(Some(e)));
+        let setup_form =
+            initial_cfg_err.map(|e| SetupForm::new_setup(Some(e), camera_handle.list_devices()));
+        let camera_enabled = initial_cfg.as_ref().is_none_or(ApiConfig::camera_enabled);
+        let camera_live = camera_handle.is_live();
         let initial_weights = if setup_form.is_some() {
             [1.0, 0.0, 0.0, 0.0]
         } else {
@@ -357,6 +375,11 @@ impl BoogieGui {
             confirm_tx,
             interrupt_tx,
             config_tx,
+            camera_handle,
+            camera_enabled,
+            camera_live,
+            camera_texture: None,
+            last_camera_seq: 0,
             current_cfg: initial_cfg,
             muted: false,
             push_to_talk: ptt,
@@ -452,6 +475,14 @@ impl BoogieGui {
                     }
                     AppEvent::CloseStudyVisual => {
                         self.study_board = None;
+                    }
+                    AppEvent::CameraLiveState(live) => {
+                        self.camera_live = live;
+                        if !live {
+                            self.camera_texture = None;
+                            self.last_camera_seq = 0;
+                        }
+                        self.click_pulse = 0.65;
                     }
                     AppEvent::Shutdown => {
                         self.shutdown_requested = true;
@@ -1031,6 +1062,52 @@ impl BoogieGui {
             Color32::from_rgba_unmultiplied(state_col.r(), state_col.g(), state_col.b(), 235),
         );
 
+        // Live Camera indicator pill in header when active
+        if self.camera_live {
+            let cam_pill_w = 56.0;
+            let cam_pill_x = pill_rect.right() + 8.0;
+            let cam_pill_rect = Rect::from_center_size(
+                Pos2::new(cam_pill_x + cam_pill_w * 0.5, cy),
+                Vec2::new(cam_pill_w, 20.0),
+            );
+            painter.rect_filled(
+                cam_pill_rect,
+                CornerRadius::same(10),
+                Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 36),
+            );
+            painter.rect_stroke(
+                cam_pill_rect,
+                CornerRadius::same(10),
+                Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), 125),
+                ),
+                egui::StrokeKind::Inside,
+            );
+            painter.circle_filled(
+                Pos2::new(cam_pill_rect.left() + 10.0, cy),
+                2.8,
+                Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), pulse_alpha),
+            );
+            painter.text(
+                Pos2::new(cam_pill_rect.left() + 18.0, cy),
+                Align2::LEFT_CENTER,
+                "CAM",
+                FontId::new(9.5, FontFamily::Monospace),
+                Color32::from_rgba_unmultiplied(255, 196, 208, 245),
+            );
+            let cam_pill_resp = ui
+                .interact(
+                    cam_pill_rect,
+                    ui.id().with("header_cam_pill"),
+                    Sense::click(),
+                )
+                .on_hover_text("Live Camera active (~1 FPS) — click to turn OFF");
+            if cam_pill_resp.clicked() {
+                self.camera_handle.set_live(false, None);
+            }
+        }
+
         // Right: Telemetry (only show if window wide enough) + Window Control Buttons
         if screen.width() >= 430.0 {
             let telemetry = format!(
@@ -1071,7 +1148,8 @@ impl BoogieGui {
             if settings_open {
                 self.setup_form = None;
             } else {
-                self.setup_form = Some(SetupForm::from_config(self.current_cfg.as_ref()));
+                let cams = self.camera_handle.list_devices();
+                self.setup_form = Some(SetupForm::from_config(self.current_cfg.as_ref(), cams));
             }
         }
         if draw_win_button(
@@ -1647,7 +1725,7 @@ impl BoogieGui {
     }
 
     fn draw_floating_dock(&mut self, ui: &mut egui::Ui, screen: Rect) -> f32 {
-        let dock_w = 304.0_f32.min(screen.width() - 32.0);
+        let dock_w = 348.0_f32.min(screen.width() - 32.0);
         let dock_h = 54.0_f32;
         let dock_cx = if screen.width() >= 960.0 && self.board_anim > 0.01 {
             let left_cx =
@@ -1733,8 +1811,76 @@ impl BoogieGui {
             }
         }
 
+        // 1b. Live Camera Toggle Button
+        let cam_center = Pos2::new(dock_rect.left() + 72.0, cy);
+        let cam_rect = Rect::from_center_size(cam_center, Vec2::splat(34.0));
+        let cam_resp = ui
+            .interact(cam_rect, ui.id().with("dock_cam"), Sense::click())
+            .on_hover_text(if !self.camera_enabled {
+                "Camera disabled in Settings"
+            } else if self.camera_live {
+                "Turn Live Camera OFF (Hardware LED turns off)"
+            } else {
+                "Turn Live Camera ON (~1 FPS vision + preview)"
+            });
+
+        let cam_col = if !self.camera_enabled {
+            TEXT_MUTED
+        } else if self.camera_live {
+            MINT
+        } else if cam_resp.hovered() {
+            TEXT_BRIGHT
+        } else {
+            TEXT_SOFT
+        };
+        let cam_fill = if self.camera_live {
+            Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 44)
+        } else if cam_resp.hovered() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 8)
+        };
+        painter.circle_filled(cam_center, 17.0, cam_fill);
+        painter.circle_stroke(
+            cam_center,
+            17.0,
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(
+                    cam_col.r(),
+                    cam_col.g(),
+                    cam_col.b(),
+                    if self.camera_live { 140 } else { 42 },
+                ),
+            ),
+        );
+        draw_camera_icon(
+            painter,
+            cam_center,
+            cam_col,
+            self.camera_live,
+            !self.camera_enabled,
+        );
+
+        if cam_resp.clicked() {
+            if !self.camera_enabled {
+                self.banner_error = Some(
+                    "Camera is disabled in Settings — enable 'Allow Camera / Webcam access' first."
+                        .to_string(),
+                );
+            } else {
+                let target = !self.camera_live;
+                let dev = self
+                    .current_cfg
+                    .as_ref()
+                    .and_then(|c| c.camera_device.clone());
+                self.camera_handle.set_live(target, dev);
+                self.click_pulse = 0.6;
+            }
+        }
+
         // 2. Live 14-Bar Spectrum Visualizer (center)
-        let spec_left = dock_rect.left() + 64.0;
+        let spec_left = dock_rect.left() + 102.0;
         let spec_right = dock_rect.right() - 102.0;
         let spec_w = (spec_right - spec_left).max(40.0);
         let step = spec_w / NUM_SPEC_BARS as f32;
@@ -2211,6 +2357,7 @@ impl BoogieGui {
 
         let mut close_modal = is_settings && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut submitted_cfg: Option<ApiConfig> = None;
+        let live_mic_level = self.raw_audio_level;
 
         let Some(form) = self.setup_form.as_mut() else {
             return;
@@ -2479,7 +2626,7 @@ impl BoogieGui {
                                     form.input_device.as_str()
                                 };
                                 egui::ComboBox::from_id_salt("setup_mic")
-                                    .selected_text(truncate_str(sel, 30))
+                                    .selected_text(truncate_str(sel, 36))
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(
                                             &mut form.input_device,
@@ -2495,6 +2642,41 @@ impl BoogieGui {
                                         }
                                     });
                             });
+                            ui.horizontal(|ui| {
+                                let hint = if live_mic_level > 0.018 {
+                                    "Mic signal OK"
+                                } else {
+                                    "Mic level (speak to test)"
+                                };
+                                ui.label(RichText::new(hint).size(10.0).color(if live_mic_level > 0.018 {
+                                    MINT
+                                } else {
+                                    TEXT_MUTED
+                                }));
+                                let bar_w = ui.available_width().clamp(80.0, 200.0);
+                                let (rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(bar_w, 6.0),
+                                    Sense::hover(),
+                                );
+                                let p = ui.painter();
+                                p.rect_filled(
+                                    rect,
+                                    CornerRadius::same(3),
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+                                );
+                                let fill_w = (bar_w * live_mic_level.clamp(0.0, 1.0)).max(if live_mic_level > 0.001 { 4.0 } else { 0.0 });
+                                if fill_w > 0.0 {
+                                    let fill_rect = Rect::from_min_size(
+                                        rect.min,
+                                        Vec2::new(fill_w, rect.height()),
+                                    );
+                                    p.rect_filled(
+                                        fill_rect,
+                                        CornerRadius::same(3),
+                                        if live_mic_level > 0.018 { MINT } else { accent },
+                                    );
+                                }
+                            });
                         }
 
                         if !form.available_outputs.is_empty() {
@@ -2507,7 +2689,7 @@ impl BoogieGui {
                                     form.output_device.as_str()
                                 };
                                 egui::ComboBox::from_id_salt("setup_spk")
-                                    .selected_text(truncate_str(sel, 30))
+                                    .selected_text(truncate_str(sel, 36))
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(
                                             &mut form.output_device,
@@ -2523,6 +2705,58 @@ impl BoogieGui {
                                         }
                                     });
                             });
+                        }
+
+                        ui.add_space(6.0);
+                        let mut refresh_cameras = false;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Camera:").size(12.0).color(TEXT_SOFT));
+                            if form.available_cameras.is_empty() {
+                                ui.label(
+                                    RichText::new("No camera detected")
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+                            } else {
+                                let sel = if form.camera_device.is_empty() {
+                                    "System Default"
+                                } else {
+                                    form.camera_device.as_str()
+                                };
+                                egui::ComboBox::from_id_salt("setup_cam")
+                                    .selected_text(truncate_str(sel, 26))
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut form.camera_device,
+                                            String::new(),
+                                            "System Default",
+                                        );
+                                        for dev in &form.available_cameras {
+                                            ui.selectable_value(
+                                                &mut form.camera_device,
+                                                dev.clone(),
+                                                dev,
+                                            );
+                                        }
+                                    });
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("↻").size(11.5).color(TEXT_SOFT),
+                                    )
+                                    .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 12))
+                                    .corner_radius(CornerRadius::same(7))
+                                    .min_size(Vec2::new(24.0, 22.0)),
+                                )
+                                .on_hover_text("Refresh webcam list")
+                                .clicked()
+                            {
+                                refresh_cameras = true;
+                            }
+                        });
+                        if refresh_cameras {
+                            form.available_cameras = self.camera_handle.list_devices();
                         }
 
                         ui.add_space(6.0);
@@ -2549,6 +2783,13 @@ impl BoogieGui {
                         .on_hover_text(
                             "Opens a split-screen interactive board inside Boogie with step-by-step \
                              walkthroughs, 2D graphs, diagrams, Art Study overlays, and 1-click PDF/Word export.",
+                        );
+                        ui.checkbox(
+                            &mut form.camera_enabled,
+                            "Allow Camera / Webcam access",
+                        )
+                        .on_hover_text(
+                            "Hardware LED stays OFF unless you ask Boogie to look or turn on Live Camera.",
                         );
                         ui.checkbox(&mut form.push_to_talk, "Push-to-Talk (hold Space)");
                         ui.checkbox(&mut form.proactive_audio, "Proactive check-ins");
@@ -2622,6 +2863,12 @@ impl BoogieGui {
                             } else {
                                 Some(form.output_device.clone())
                             };
+                            cfg.camera_enabled = Some(form.camera_enabled);
+                            cfg.camera_device = if form.camera_device.is_empty() {
+                                None
+                            } else {
+                                Some(form.camera_device.clone())
+                            };
                             cfg.push_to_talk = Some(form.push_to_talk);
                             cfg.proactive_audio = Some(form.proactive_audio);
                             cfg.auto_memory_consolidation = Some(form.auto_memory_consolidation);
@@ -2669,11 +2916,166 @@ impl BoogieGui {
             if !self.study_visual_enabled {
                 self.study_board = None;
             }
+            self.camera_enabled = cfg.camera_enabled();
+            if !self.camera_enabled {
+                self.camera_live = false;
+                self.camera_texture = None;
+                self.last_camera_seq = 0;
+            }
             self.ptt_holding = false;
             self.setup_form = None;
             let _ = self.config_tx.try_send(cfg);
         } else if close_modal {
             self.setup_form = None;
+        }
+    }
+
+    fn draw_camera_pip(&mut self, ui: &mut egui::Ui, screen: Rect, dock_top: f32) {
+        if !self.camera_live {
+            return;
+        }
+
+        // Poll latest mirrored preview frame from camera worker without blocking the UI thread
+        let slot = self.camera_handle.preview_slot();
+        if let Ok(guard) = slot.try_lock()
+            && let Some(ref frame) = *guard
+            && frame.seq != self.last_camera_seq
+            && frame.width > 0
+            && frame.height > 0
+        {
+            let expected = (frame.width as usize) * (frame.height as usize) * 4;
+            if frame.rgba.len() >= expected {
+                let cimg = egui::ColorImage::from_rgba_unmultiplied(
+                    [frame.width as usize, frame.height as usize],
+                    &frame.rgba[..expected],
+                );
+                match &mut self.camera_texture {
+                    Some(tex) => tex.set(cimg, egui::TextureOptions::LINEAR),
+                    None => {
+                        self.camera_texture = Some(ui.ctx().load_texture(
+                            "boogie_cam_pip",
+                            cimg,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+                self.last_camera_seq = frame.seq;
+            }
+        }
+
+        let pip_w = 210.0_f32.min((screen.width() - 28.0).max(120.0));
+        let pip_h = 126.0_f32;
+        let pip_pos = if self.board_anim > 0.15 && screen.width() >= 760.0 {
+            Pos2::new(
+                screen.left() + 16.0,
+                (dock_top - pip_h - 14.0).max(screen.top() + HEADER_H + 14.0),
+            )
+        } else {
+            Pos2::new(
+                (screen.right() - pip_w - 16.0).max(screen.left() + 14.0),
+                screen.top() + HEADER_H + 14.0,
+            )
+        };
+        let pip_rect = Rect::from_min_size(pip_pos, Vec2::new(pip_w, pip_h));
+        let painter = ui.painter();
+
+        painter.rect_filled(
+            pip_rect.expand(2.0),
+            CornerRadius::same(16),
+            Color32::from_rgba_unmultiplied(0, 0, 0, 96),
+        );
+        painter.rect_filled(
+            pip_rect,
+            CornerRadius::same(14),
+            Color32::from_rgba_unmultiplied(12, 11, 24, 232),
+        );
+
+        let inner = pip_rect.shrink(4.0);
+        if let Some(tex) = &self.camera_texture {
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.image(tex.id(), inner, uv, Color32::WHITE);
+        } else {
+            painter.text(
+                inner.center(),
+                Align2::CENTER_CENTER,
+                "Starting camera...",
+                FontId::new(11.0, FontFamily::Monospace),
+                TEXT_SOFT,
+            );
+        }
+
+        painter.rect_stroke(
+            pip_rect,
+            CornerRadius::same(14),
+            Stroke::new(
+                1.1_f32,
+                Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 120),
+            ),
+            egui::StrokeKind::Inside,
+        );
+
+        // Top-left LIVE CAM badge
+        let badge_rect = Rect::from_min_size(
+            pip_rect.left_top() + Vec2::new(8.0, 8.0),
+            Vec2::new(72.0, 18.0),
+        );
+        painter.rect_filled(
+            badge_rect,
+            CornerRadius::same(9),
+            Color32::from_rgba_unmultiplied(10, 10, 20, 185),
+        );
+        let pulse_a = (150.0 + 105.0 * (self.egui_time as f32 * 4.0).sin().abs()) as u8;
+        painter.circle_filled(
+            Pos2::new(badge_rect.left() + 9.0, badge_rect.center().y),
+            3.0,
+            Color32::from_rgba_unmultiplied(CRIMSON.r(), CRIMSON.g(), CRIMSON.b(), pulse_a),
+        );
+        painter.text(
+            Pos2::new(badge_rect.left() + 17.0, badge_rect.center().y),
+            Align2::LEFT_CENTER,
+            "LIVE CAM",
+            FontId::new(9.0, FontFamily::Monospace),
+            TEXT_BRIGHT,
+        );
+
+        // Top-right close button (1-click turn Live Camera OFF)
+        let close_c = Pos2::new(pip_rect.right() - 16.0, pip_rect.top() + 16.0);
+        let close_rect = Rect::from_center_size(close_c, Vec2::splat(20.0));
+        let close_resp = ui
+            .interact(close_rect, ui.id().with("pip_cam_close"), Sense::click())
+            .on_hover_text("Turn Live Camera OFF");
+        painter.circle_filled(
+            close_c,
+            9.0,
+            Color32::from_rgba_unmultiplied(
+                10,
+                10,
+                20,
+                if close_resp.hovered() { 225 } else { 175 },
+            ),
+        );
+        let xcol = if close_resp.hovered() {
+            CRIMSON
+        } else {
+            TEXT_BRIGHT
+        };
+        let xs = Stroke::new(1.3_f32, xcol);
+        painter.line_segment(
+            [
+                close_c + Vec2::new(-3.2, -3.2),
+                close_c + Vec2::new(3.2, 3.2),
+            ],
+            xs,
+        );
+        painter.line_segment(
+            [
+                close_c + Vec2::new(3.2, -3.2),
+                close_c + Vec2::new(-3.2, 3.2),
+            ],
+            xs,
+        );
+        if close_resp.clicked() {
+            self.camera_handle.set_live(false, None);
         }
     }
 }
@@ -2777,6 +3179,9 @@ impl eframe::App for BoogieGui {
                         self.study_board = None;
                     }
                 }
+
+                // 3c. Live Camera Picture-in-Picture Preview (only shown while Live Camera is active)
+                self.draw_camera_pip(ui, full_rect, dock_top);
 
                 // 4. Frameless Custom Header Bar (top) + Error & Working Banners
                 self.draw_frameless_header(ui, full_rect);
@@ -3264,6 +3669,25 @@ fn draw_mic_icon(painter: &egui::Painter, c: Pos2, col: Color32, muted: bool) {
     }
 }
 
+fn draw_camera_icon(painter: &egui::Painter, c: Pos2, col: Color32, is_live: bool, disabled: bool) {
+    let s = Stroke::new(1.4_f32, col);
+    let body = Rect::from_center_size(c + Vec2::new(0.0, 0.8), Vec2::new(13.0, 9.0));
+    painter.rect_stroke(body, CornerRadius::same(2), s, egui::StrokeKind::Inside);
+    // Top viewfinder bump
+    let top = Rect::from_center_size(c + Vec2::new(0.0, -4.4), Vec2::new(5.0, 2.0));
+    painter.rect_stroke(top, CornerRadius::same(1), s, egui::StrokeKind::Inside);
+    // Lens ring
+    painter.circle_stroke(c + Vec2::new(0.0, 0.8), 2.5, s);
+    if is_live {
+        painter.circle_filled(c + Vec2::new(4.2, -1.8), 1.6, CRIMSON);
+    } else if disabled {
+        painter.line_segment(
+            [c + Vec2::new(-7.0, -6.0), c + Vec2::new(7.0, 6.5)],
+            Stroke::new(1.6_f32, CRIMSON),
+        );
+    }
+}
+
 fn draw_transcript_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
     let s = Stroke::new(1.4_f32, col);
     painter.line_segment([c + Vec2::new(-6.0, -4.0), c + Vec2::new(6.0, -4.0)], s);
@@ -3471,12 +3895,14 @@ fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(ctx.load_texture("boogie_app_logo", color_image, egui::TextureOptions::LINEAR))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_gui(
     event_rx: broadcast::Receiver<AppEvent>,
     shared: Arc<Mutex<SharedState>>,
     confirm_tx: mpsc::Sender<ConfirmResponse>,
     interrupt_tx: mpsc::Sender<()>,
     config_tx: mpsc::Sender<ApiConfig>,
+    camera_handle: crate::camera::CameraHandle,
     initial_cfg: Option<ApiConfig>,
     initial_cfg_err: Option<String>,
 ) -> Result<(), eframe::Error> {
@@ -3520,6 +3946,7 @@ pub fn run_gui(
                 confirm_tx,
                 interrupt_tx,
                 config_tx,
+                camera_handle,
                 initial_cfg,
                 initial_cfg_err,
             )))

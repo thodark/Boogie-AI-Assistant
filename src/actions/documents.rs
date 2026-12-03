@@ -692,7 +692,9 @@ pub(crate) fn validate_document_spec(
     }
 
     if spec.sections.is_empty() {
-        issues.push("Document has 0 sections; populate complete sections with full content.".to_string());
+        issues.push(
+            "Document has 0 sections; populate complete sections with full content.".to_string(),
+        );
         return issues;
     }
 
@@ -1119,7 +1121,9 @@ async fn generate_document_handler(
                 direct_issues = issues;
             }
         } else {
-            tracing::warn!("direct spec_json was invalid JSON; upgrading via Document Author Engine");
+            tracing::warn!(
+                "direct spec_json was invalid JSON; upgrading via Document Author Engine"
+            );
         }
     }
 
@@ -1241,7 +1245,9 @@ async fn generate_document_handler(
         let mut best_spec = match parse_document_spec_lenient(&raw_json) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!("DocumentSpec JSON parse failed ({e}); triggering clean JSON regeneration");
+                tracing::warn!(
+                    "DocumentSpec JSON parse failed ({e}); triggering clean JSON regeneration"
+                );
                 DocumentSpec {
                     title: title_hint
                         .clone()
@@ -1263,13 +1269,8 @@ async fn generate_document_handler(
         // Quality Gate & Auto-Repair: if draft is missing questions, lacks reading passages,
         // lacks listening transcripts, or contains lazy '..' stubs, automatically repair ONCE
         // before popping up Save As!
-        let issues = validate_document_spec(
-            &best_spec,
-            format,
-            &topic,
-            question_count,
-            include_answers,
-        );
+        let issues =
+            validate_document_spec(&best_spec, format, &topic, question_count, include_answers);
         if !issues.is_empty() {
             tracing::warn!(
                 "generate_document quality gate flagged {} issue(s) on first draft ({best_model}): {}",
@@ -1562,10 +1563,7 @@ fn is_exam_spec(spec: &DocumentSpec) -> bool {
 }
 
 fn format_question_label(raw_num: &str, fallback_idx: usize, english: bool) -> String {
-    let cleaned = raw_num
-        .trim()
-        .trim_end_matches(['.', ':', ')'])
-        .trim();
+    let cleaned = raw_num.trim().trim_end_matches(['.', ':', ')']).trim();
     if cleaned.is_empty() {
         if english {
             format!("Question {}", fallback_idx + 1)
@@ -1657,7 +1655,12 @@ pub fn render_docx(spec: &DocumentSpec, output_path: &Path) -> Result<(), String
                 doc = doc.add_paragraph(
                     Paragraph::new()
                         .indent(Some(240), None, None, None)
-                        .add_run(styled_run(&format!("▸  {}", inst.trim()), 20, "475569", false)),
+                        .add_run(styled_run(
+                            &format!("▸  {}", inst.trim()),
+                            20,
+                            "475569",
+                            false,
+                        )),
                 );
             }
         }
@@ -1869,12 +1872,7 @@ pub fn render_docx(spec: &DocumentSpec, output_path: &Path) -> Result<(), String
         } else {
             "KỊCH BẢN BÀI NGHE (LISTENING TRANSCRIPTS)"
         };
-        doc = doc.add_paragraph(Paragraph::new().add_run(styled_run(
-            tr_title,
-            30,
-            "0369A1",
-            true,
-        )));
+        doc = doc.add_paragraph(Paragraph::new().add_run(styled_run(tr_title, 30, "0369A1", true)));
         doc = doc.add_paragraph(Paragraph::new());
         for t in &spec.transcripts {
             if !t.title.trim().is_empty() {
@@ -1905,12 +1903,7 @@ pub fn render_docx(spec: &DocumentSpec, output_path: &Path) -> Result<(), String
         } else {
             "ĐÁP ÁN & LỜI GIẢI CHI TIẾT"
         };
-        doc = doc.add_paragraph(Paragraph::new().add_run(styled_run(
-            ak_title,
-            30,
-            "1E3A8A",
-            true,
-        )));
+        doc = doc.add_paragraph(Paragraph::new().add_run(styled_run(ak_title, 30, "1E3A8A", true)));
         doc = doc.add_paragraph(Paragraph::new());
 
         for (idx, item) in spec.answer_key.iter().enumerate() {

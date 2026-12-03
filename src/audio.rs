@@ -48,22 +48,32 @@ pub fn list_output_devices() -> Vec<(String, Device)> {
         .unwrap_or_default()
 }
 
+fn match_device_index(names: &[String], target: &str) -> Option<usize> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    if let Some(idx) = names.iter().position(|n| n.trim().to_lowercase() == lower) {
+        return Some(idx);
+    }
+    names.iter().position(|n| n.to_lowercase().contains(&lower))
+}
+
 pub fn find_input_device(name: Option<&str>) -> Option<Device> {
     let target = name.map(str::trim).filter(|s| !s.is_empty())?;
-    let lower = target.to_lowercase();
-    list_input_devices()
-        .into_iter()
-        .find(|(n, _)| n.to_lowercase().contains(&lower))
-        .map(|(_, d)| d)
+    let devs = list_input_devices();
+    let names: Vec<String> = devs.iter().map(|(n, _)| n.clone()).collect();
+    let idx = match_device_index(&names, target)?;
+    devs.into_iter().nth(idx).map(|(_, d)| d)
 }
 
 pub fn find_output_device(name: Option<&str>) -> Option<Device> {
     let target = name.map(str::trim).filter(|s| !s.is_empty())?;
-    let lower = target.to_lowercase();
-    list_output_devices()
-        .into_iter()
-        .find(|(n, _)| n.to_lowercase().contains(&lower))
-        .map(|(_, d)| d)
+    let devs = list_output_devices();
+    let names: Vec<String> = devs.iter().map(|(n, _)| n.clone()).collect();
+    let idx = match_device_index(&names, target)?;
+    devs.into_iter().nth(idx).map(|(_, d)| d)
 }
 
 pub fn open_mic(device: Option<&Device>, tx: mpsc::Sender<Vec<u8>>) -> Result<AudioInput, String> {
@@ -380,4 +390,28 @@ fn resample_filtered(input: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
         }
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_device_prefers_exact_name_before_substring() {
+        let devices = vec![
+            "Microphone (USB Audio Device)".to_string(),
+            "Microphone (USB Audio)".to_string(),
+            "CABLE Output (VB-Audio Virtual Cable)".to_string(),
+        ];
+        assert_eq!(
+            match_device_index(&devices, "Microphone (USB Audio)"),
+            Some(1)
+        );
+        assert_eq!(
+            match_device_index(&devices, "microphone (usb audio device)"),
+            Some(0)
+        );
+        assert_eq!(match_device_index(&devices, "VB-Audio"), Some(2));
+        assert_eq!(match_device_index(&devices, "Nonexistent"), None);
+    }
 }

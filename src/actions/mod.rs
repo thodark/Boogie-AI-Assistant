@@ -1,5 +1,6 @@
 pub mod background_monitor;
 mod browser;
+pub mod camera;
 mod computer_control;
 pub mod documents;
 mod files;
@@ -23,15 +24,20 @@ use crate::tools::{ToolDeclaration, ToolRegistry};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-pub fn register_all(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEvent>) {
+pub fn register_all(
+    registry: &mut ToolRegistry,
+    event_tx: broadcast::Sender<AppEvent>,
+    camera: crate::camera::CameraHandle,
+) {
     screen::register(registry, event_tx.clone());
+    camera::register(registry, event_tx.clone(), camera.clone());
     browser::register(registry);
     computer_control::register(registry);
     files::register(registry);
     inline::register(registry, event_tx.clone());
-    study::register(registry, event_tx.clone());
+    study::register(registry, event_tx.clone(), camera.clone());
     documents::register(registry, event_tx.clone());
-    crate::study_visual::register(registry, event_tx.clone());
+    crate::study_visual::register(registry, event_tx.clone(), camera);
     open_app::register(registry);
     reminder::register(registry);
     system::register(registry);

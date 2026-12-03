@@ -21,11 +21,11 @@
       "nav.changelog": "Changelog",
       "nav.contact": "Liên hệ",
       "nav.cta": "Tải ngay",
-      "hero.badge": "Mới v0.5.0: Document Studio 2.0 — Soạn đề thi đủ 100% mọi môn (Reading/Transcript/Code/Tự luận) & tự kiểm duyệt",
+      "hero.badge": "Mới v0.6.0: Camera/Webcam native + Live PiP, sửa Study Visual & giảm mạnh độ trễ phản hồi",
       "hero.title": 'Trợ lý AI giọng nói <span class="gradient-text">kiểu JARVIS</span> ngay trên Windows của bạn.',
-      "hero.subtitle": "Tải về là chạy ngay — không cần cài đặt phức tạp, không cần biết code. Nói chuyện tự nhiên tiếng Việt / Anh với phản hồi ~0.58 giây, bảng dạy học tương tác Study Visual (đồ thị, sơ đồ, Art Study), xuất đề cương PDF/Word/Excel có hộp thoại chọn chỗ lưu, điều khiển 46 tác vụ Windows và trí nhớ thông minh.",
+      "hero.subtitle": "Tải về là chạy ngay — không cần cài đặt phức tạp, không cần biết code. Nói chuyện tự nhiên tiếng Việt / Anh với phản hồi ~0.58 giây, Camera/Webcam Live PiP, bảng dạy học tương tác Study Visual (đồ thị, sơ đồ, Art Study), xuất đề cương PDF/Word/Excel có hộp thoại chọn chỗ lưu, điều khiển 47 tác vụ Windows và trí nhớ thông minh.",
       "hero.downloadZip": "Tải cho Windows (ZIP — Khuyên dùng)",
-      "hero.downloadExe": "Bản Portable 1 file (Boogie-v0.5.0.exe)",
+      "hero.downloadExe": "Bản Portable 1 file (Boogie-v0.6.0.exe)",
       "hero.trust1": "Windows 10 / 11 (64-bit)",
       "hero.trust2": "Không cần Rust, Cargo hay Python",
       "hero.trust3": "Chạy Portable không cần cài",
@@ -41,9 +41,9 @@
       "download.recommended": "Khuyên dùng",
       "download.portable": "1 File duy nhất",
       "download.zipDesc": "Gói Portable đầy đủ gồm file <code>.exe</code> kèm số phiên bản, mẫu cấu hình, hướng dẫn và giấy phép MIT. Xóa thư mục bản cũ tải bản mới vẫn giữ nguyên 100% API key và trí nhớ!",
-      "download.exeDesc": "Bản chạy thẳng 1 tệp duy nhất có kèm số phiên bản trên tên file (vd: <code>Boogie-v0.4.0.exe</code>). API key, cấu hình và bộ nhớ lưu bền vững trong <code>%APPDATA%\\Boogie\\</code> nên đổi bản mới không lo mất dữ liệu.",
+      "download.exeDesc": "Bản chạy thẳng 1 tệp duy nhất có kèm số phiên bản trên tên file (vd: <code>Boogie-v0.6.0.exe</code>). API key, cấu hình và bộ nhớ lưu bền vững trong <code>%APPDATA%\\Boogie\\</code> nên đổi bản mới không lo mất dữ liệu.",
       "download.zipBtn": "Tải gói ZIP",
-      "download.exeBtn": "Tải Boogie-v0.5.0.exe",
+      "download.exeBtn": "Tải Boogie-v0.6.0.exe",
       "sha.title": "Kiểm tra mã toàn vẹn SHA-256",
       "sha.desc": "Đối chiếu mã SHA-256 sau khi tải để chắc chắn 100% file nguyên bản từ GitHub Releases và không bị chỉnh sửa.",
       "sha.fileCol": 'Tệp phát hành (<span id="sha-release-tag">latest</span>)',
@@ -121,11 +121,11 @@
       "nav.changelog": "Changelog",
       "nav.contact": "Contact",
       "nav.cta": "Download",
-      "hero.badge": "New in v0.5.0: Document Studio 2.0 — Complete All-Subject Exams (Passages/Transcripts/Code) & Auto Quality Gate",
+      "hero.badge": "New in v0.6.0: Native Windows Camera & Live PiP, Study Visual Fixes & Low-Latency Streaming",
       "hero.title": 'A <span class="gradient-text">JARVIS-style</span> real-time voice AI assistant for Windows.',
-      "hero.subtitle": "Download and run instantly — no installer, no Rust or Python, no coding required. Talk naturally in English or Vietnamese (~0.58s TTFB), open an interactive split-screen Study Visual & Art Study board, export PDF/Word/Excel study guides with a mandatory Windows Save As picker, and automate 46 Windows tools.",
+      "hero.subtitle": "Download and run instantly — no installer, no Rust or Python, no coding required. Talk naturally in English or Vietnamese (~0.58s TTFB), toggle Live Camera PiP, open an interactive split-screen Study Visual & Art Study board, export PDF/Word/Excel study guides with a mandatory Windows Save As picker, and automate 47 Windows tools.",
       "hero.downloadZip": "Download for Windows (ZIP — Recommended)",
-      "hero.downloadExe": "Portable Single File (Boogie-v0.5.0.exe)",
+      "hero.downloadExe": "Portable Single File (Boogie-v0.6.0.exe)",
       "hero.trust1": "Windows 10 / 11 (64-bit)",
       "hero.trust2": "No Rust, Cargo, or Python needed",
       "hero.trust3": "Portable — zero installation",
@@ -141,9 +141,9 @@
       "download.recommended": "Recommended",
       "download.portable": "Single File",
       "download.zipDesc": "Complete bundle with the versioned <code>.exe</code>, example config, README, and MIT License. Delete old folders anytime when upgrading — your API key and memories stay safe!",
-      "download.exeDesc": "Standalone single executable clearly labeled with its version (e.g. <code>Boogie-v0.4.0.exe</code>). API key, settings, and memories are stored persistently in <code>%APPDATA%\\Boogie\\</code> across upgrades.",
+      "download.exeDesc": "Standalone single executable clearly labeled with its version (e.g. <code>Boogie-v0.6.0.exe</code>). API key, settings, and memories are stored persistently in <code>%APPDATA%\\Boogie\\</code> across upgrades.",
       "download.zipBtn": "Download ZIP Bundle",
-      "download.exeBtn": "Download Boogie-v0.5.0.exe",
+      "download.exeBtn": "Download Boogie-v0.6.0.exe",
       "sha.title": "Verify Release Integrity (SHA-256)",
       "sha.desc": "Compare your downloaded file's SHA-256 hash to guarantee it came untouched from official GitHub Releases.",
       "sha.fileCol": 'Release file (<span id="sha-release-tag">latest</span>)',
@@ -220,7 +220,7 @@
     { id: "study", vi: "Học tập (Cấp 1 → ĐH)", en: "Study Brain" },
     { id: "apps", vi: "App & Web", en: "Apps & Web" },
     { id: "pc", vi: "Điều khiển PC", en: "PC Control" },
-    { id: "vision", vi: "Nhìn màn hình", en: "Screen Vision" },
+    { id: "vision", vi: "Màn hình & Camera", en: "Screen & Camera" },
     { id: "memory", vi: "Trí nhớ AI", en: "Smart Memory" },
     { id: "daily", vi: "Nhắn tin & Hẹn giờ", en: "Messages & Timers" },
     { id: "media", vi: "Nhạc & Steam", en: "Music & Steam" },
@@ -391,6 +391,33 @@
       },
     },
     {
+      cat: "vision",
+      icon: "📷",
+      confirm: false,
+      vi: {
+        title: "Camera / Webcam & Live PiP",
+        desc: "Chạy thuần Windows Media Foundation (tự tắt đèn LED ngay sau khi chụp 1 khung hình với camera_look). Hỗ trợ nút Live Camera ngay dưới Dock kèm khung PiP nổi góc màn hình, tự giải bài trên giấy hoặc phân tích tranh vẽ thật qua Study Visual.",
+        examples: [
+          "Nhìn qua camera xem mình đang cầm gì trên tay",
+          "Giải bài toán trên tờ giấy mình đang giơ trước webcam",
+          "Mở Study Visual phân tích bức tranh mình vẽ trên giấy qua camera",
+          "Hôm nay nhìn mình qua camera trông ổn không?",
+        ],
+        tip: "Mẹo: Bấm nút Camera trên thanh Dock để bật Live Camera PiP (có thể tắt quyền truy cập camera hoàn toàn trong ⚙ Settings).",
+      },
+      en: {
+        title: "Native Camera Vision & Live PiP",
+        desc: "Zero-dependency Windows Media Foundation webcam capture (camera_look snaps one crisp frame and turns the LED right off). Toggle Live Camera in the Dock for a floating mirrored PiP preview, paper homework solving, or Art Study via webcam.",
+        examples: [
+          "Look through my camera — what am I holding?",
+          "Solve the math problem on the paper I'm holding up to the webcam",
+          "Open Study Visual and analyze my pencil sketch through the camera",
+          "Check my room or desk through the camera",
+        ],
+        tip: "Tip: Click the Camera button in the Dock to toggle Live Camera PiP, or disable camera access anytime in ⚙ Settings.",
+      },
+    },
+    {
       cat: "memory",
       icon: "🧠",
       confirm: false,
@@ -528,6 +555,20 @@
   ];
 
   const CHANGELOG = {
+    v060: {
+      vi: [
+        "<strong>Camera / Webcam thuần Windows &amp; Live PiP (<code>camera.rs</code>, <code>camera_look</code>, Dock):</strong> Hỗ trợ nhìn người dùng, đồ vật và bài tập/tranh vẽ trên giấy qua webcam bằng Windows Media Foundation (không cần thư viện ngoài) — chụp xong tắt đèn LED ngay lập tức, kèm nút <strong>Live Camera</strong> trên Dock với khung PiP phản chiếu tự né bảng Study Visual.",
+        "<strong>Nén ngữ cảnh &amp; tăng tốc phản hồi gấp ~10×:</strong> Bổ sung <code>contextWindowCompression</code> (16K/8K) cho Gemini Live và lọc khung hình Live Camera theo giọng nói + độ khác biệt chuyển động — giữ tốc độ phản hồi sau tool ổn định chỉ <code>~0.8–1.8 giây</code> ngay cả khi bật Live Camera nhiều phút.",
+        "<strong>Sửa dứt điểm lỗi bảng Study Visual &amp; hiển thị code/LaTeX:</strong> Thêm bộ làm sạch JSON chịu lỗi dấu gạch chéo LaTeX, tự phục hồi khối <code>code</code>, bỏ đánh số lặp (<code>1. 1.</code> → <code>1.</code>), tự suy luận chủ đề, chuỗi dự phòng 4 model Free Tier và quy trình chuyển tiếp 2 bước để bảng luôn mở mượt ở mọi lượt hỏi kế tiếp.",
+        "<strong>Chọn thiết bị âm thanh chính xác, thanh đo Mic &amp; chống kẹt tool/nhiễu nền:</strong> Sửa khớp tên thiết bị WASAPI + thêm thanh <strong>Mic Level</strong> trực tiếp trong Settings; thêm bộ chặn vòng lặp <code>study_solve</code>/<code>screen_process</code> bằng code; chặn nudge gọi nhầm <code>clipboard_read</code>; nâng ngưỡng chống nhiễu nền tai nghe trong <code>echo.rs</code>; và siết quy tắc trí nhớ/ngôn ngữ.",
+      ],
+      en: [
+        "<strong>Native Windows Camera &amp; Live PiP (<code>camera.rs</code>, <code>camera_look</code>, Dock):</strong> Zero-dependency Windows Media Foundation webcam support with instant LED-off snapshot capture, Dock <strong>Live Camera</strong> toggle with a mirrored floating PiP preview that auto-dodges Study Visual, Settings device picker &amp; privacy toggle, and <code>source=\"camera\"</code> across Study Brain &amp; Art Study.",
+        "<strong>Context Window Compression &amp; Constant Low Latency:</strong> Added Gemini Live <code>contextWindowCompression</code> (16K trigger / 8K sliding window) and speech-gated + motion-diff throttled Live Camera streaming — keeping tool-to-voice response latency fast and flat at <code>~0.8–1.8s</code>.",
+        "<strong>Study Visual Reliability &amp; Rendering Polish:</strong> Added a lenient LLM JSON sanitizer (LaTeX backslashes, raw newlines, trailing commas), automatic <code>code</code> block recovery, duplicate step-number stripping (<code>1. 1.</code> → <code>1.</code>), auto-inferred topics, 4-model free-tier REST fallback cascade, and seamless Step-2 Direct Board recovery.",
+        "<strong>WASAPI Device Exact Match, Live Mic Meter &amp; Loop/Noise Guards:</strong> Fixed exact-match audio selection + live Settings <strong>Mic Level</strong> bar; added code-level Vision Loop Breaker preventing duplicate <code>study_solve</code> loops; hardened camera/screen 0-audio nudges; raised headset noise floor (<code>BARGE_IN_MIN_LEVEL = 0.11</code>) to stop spurious <code>audioStreamEnd</code>; and tightened language/nickname memory rules.",
+      ],
+    },
     v050: {
       vi: [
         "<strong>Quy trình Nghiên cứu cấu trúc → Hỏi bổ sung → Soạn đề chuẩn cho MỌI môn học:</strong> Khi bạn yêu cầu làm đề bất kỳ môn nào (đại học, phổ thông, chứng chỉ...), Boogie chủ động tra cứu cấu trúc đề thật của môn đó trước, tóm tắt các phần tìm được và hỏi bạn có muốn thêm/bớt phần hay dạng bài nào không (hoặc hỏi rõ nếu là môn đặc thù từng trường) rồi mới truyền <code>exam_structure</code> đã chốt vào động cơ soạn đề.",
@@ -842,6 +883,7 @@
   }
 
   function renderChangelog() {
+    const v060 = document.getElementById("cl-v060");
     const v050 = document.getElementById("cl-v050");
     const v045 = document.getElementById("cl-v045");
     const v044 = document.getElementById("cl-v044");
@@ -852,6 +894,7 @@
     const v030 = document.getElementById("cl-v030");
     const v020 = document.getElementById("cl-v020");
     const v010 = document.getElementById("cl-v010");
+    if (v060) v060.innerHTML = CHANGELOG.v060[currentLang].map((li) => `<li>${li}</li>`).join("");
     if (v050) v050.innerHTML = CHANGELOG.v050[currentLang].map((li) => `<li>${li}</li>`).join("");
     if (v045) v045.innerHTML = CHANGELOG.v045[currentLang].map((li) => `<li>${li}</li>`).join("");
     if (v044) v044.innerHTML = CHANGELOG.v044[currentLang].map((li) => `<li>${li}</li>`).join("");
@@ -918,7 +961,7 @@
     syncReleaseTagText();
   }
 
-  let latestTagText = "v0.5.0";
+  let latestTagText = "v0.6.0";
   function syncReleaseTagText() {
     const shaTag = document.getElementById("sha-release-tag");
     if (shaTag) shaTag.textContent = latestTagText;
@@ -935,7 +978,7 @@
       });
       if (!res.ok) throw new Error("release fetch failed");
       const rel = await res.json();
-      const tag = rel.tag_name || "v0.5.0";
+      const tag = rel.tag_name || "v0.6.0";
       latestTagText = tag;
 
       ["nav-version", "hero-release-tag", "card-zip-version", "card-exe-version", "sha-release-tag"].forEach((id) => {

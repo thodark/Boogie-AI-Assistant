@@ -14,8 +14,8 @@ use crate::actions::documents::{
     DocFormat, DocSection, DocTable, DocumentSpec, TaskProgressGuard, save_spec_with_dialog,
 };
 use crate::actions::study::{
-    CapturedImage, REST_QUOTA_EXHAUSTED_TAG, call_study_brain, capture_clipboard_png,
-    capture_screen_png, captured_to_jpeg, extract_json_payload, strip_json_nulls,
+    CapturedImage, call_study_brain, capture_clipboard_png, capture_screen_png, captured_to_jpeg,
+    extract_json_payload, strip_json_nulls,
 };
 use crate::config::ApiConfig;
 use crate::theme::ThemePalette;
@@ -496,7 +496,11 @@ fn tool(name: &str, desc: &str, props: Vec<(&str, Value)>, required: Vec<&str>) 
     }
 }
 
-pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEvent>) {
+pub fn register(
+    registry: &mut ToolRegistry,
+    event_tx: broadcast::Sender<AppEvent>,
+    camera: crate::camera::CameraHandle,
+) {
     registry.register(
         tool(
             "study_board",
@@ -505,13 +509,13 @@ pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEven
              mình đang cập nhật bảng Study Visual cho bạn ngay nhé!') BEFORE emitting action='open'. \
              STICKY TEACHING MODE: Whenever the Study Visual board is already open and the user switches \
              to ANY new question, new concept, new exercise, or follow-up topic (even without repeating \
-             'mở bảng' or 'dạy học'), ALWAYS call study_board(action='open', topic=<new topic>) so the \
+             'mở bảng' or 'dạy học'), ALWAYS call study_board(action='open', topic=<new topic>, board_json=<JSON>) so the \
              board refreshes live to match the new question! \
              Use when the user enters teaching/study mode ('vào chế độ dạy học', 'giảng bài này trên bảng'), \
              wants visual step-by-step explanations, 2D Math/Physics graphs (y=f(x), vectors, points), \
              mindmaps/flowcharts/timelines, comparison tables, code walkthroughs, OR Art Study analysis \
              (analyzing a painting's composition, Rule of Thirds, light/shadow Value Study, color palette HEX codes, \
-             and animated Live Sketch Replay from the screen or Win+Shift+S clipboard). \
+             and animated Live Sketch Replay from screen, clipboard, or webcam camera). \
              Can also step forward ('next_step'), backward ('prev_step'), reveal all ('show_all'), or close ('close').",
             vec![
                 (
@@ -551,7 +555,7 @@ pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEven
                     param(
                         "source",
                         "string",
-                        "Visual input source: 'text' (default for concept lessons), 'screen' (capture current screen — auto-selected when art_mode=true or referring to screen), or 'clipboard' (Win+Shift+S image)",
+                        "Visual input source: 'text' (default for concept lessons), 'screen' (capture current screen — auto-selected when art_mode=true or referring to screen), 'clipboard' (Win+Shift+S image), or 'camera' (webcam photo of physical homework/notebook/drawing)",
                     ),
                 ),
                 (
@@ -559,7 +563,7 @@ pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEven
                     param(
                         "art_mode",
                         "boolean",
-                        "Set true when teaching art / analyzing a painting or drawing on screen/clipboard (activates Rule-of-Thirds grid, Value Study B&W map, real HEX palette extractor, and animated Live Sketch Replay)",
+                        "Set true when teaching art / analyzing a painting or drawing on screen/clipboard/camera (activates Rule-of-Thirds grid, Value Study B&W map, real HEX palette extractor, and animated Live Sketch Replay)",
                     ),
                 ),
                 (
@@ -576,14 +580,14 @@ pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEven
                         "board_json",
                         "string",
                         "ALWAYS PROVIDE THIS for source='text' lessons (renders INSTANTLY in <50ms with ZERO wait and ZERO REST quota!): \
-                         Compact valid JSON string: \
+                         Compact valid JSON string using clean Unicode math (x², √, Δ, π, ≤, ≥ — NEVER raw LaTeX backslashes!): \
                          {\"title\":\"...\",\"subject\":\"...\",\"level\":\"...\",\"summary\":\"...\",\
                          \"steps\":[{\"heading\":\"...\",\"body\":\"...\",\"formula\":\"\",\"highlight\":\"\"}],\
                          \"blocks\":[{\"type\":\"graph2d|formula_box|table|diagram|code\", ...}]}. \
                          Graph2d curve example: {\"type\":\"graph2d\",\"title\":\"...\",\"x_min\":-5,\"x_max\":5,\"y_min\":-5,\"y_max\":5,\
                          \"curves\":[{\"label\":\"y=x²-2x-3\",\"expr\":\"x^2-2*x-3\",\"color\":\"#38BDF8\"}],\
                          \"points\":[{\"x\":1,\"y\":-4,\"label\":\"I(1,-4)\"}]}. \
-                         Omit board_json ONLY when art_mode=true or source='screen'/'clipboard'.",
+                         Omit board_json ONLY when art_mode=true or source='screen'/'clipboard'/'camera'.",
                     ),
                 ),
             ],
@@ -591,7 +595,8 @@ pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEven
         ),
         Box::new(move |args| {
             let tx = event_tx.clone();
-            Box::pin(study_board_handler(args, tx))
+            let cam = camera.clone();
+            Box::pin(study_board_handler(args, tx, cam))
         }),
     );
 }
@@ -642,14 +647,200 @@ fn build_board_system_prompt(subject: &str, level: &str, art_mode: bool, languag
     )
 }
 
-/// Parses Gemini's StudyBoard JSON leniently: strips explicit `null` values (which otherwise break
-/// serde `String`/`Vec` fields) and isolates individual malformed visual blocks so one imperfect
-/// block can NEVER throw away the rest of the lesson or display raw JSON text!
+/// Repairs common LLM-emitted JSON syntax flaws in one pass:
+/// - invalid backslash escapes inside strings (such as LaTeX `\Delta`, `\sqrt`, `\pi`, `\vec`)
+/// - raw literal newlines / carriage returns / tabs / control chars inside strings
+/// - trailing commas immediately before `}` or `]` outside strings.
+fn sanitize_llm_json(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(raw.len() + 32);
+    let mut i = 0usize;
+    let mut in_string = false;
+
+    while i < n {
+        let c = chars[i];
+        if in_string {
+            match c {
+                '"' => {
+                    in_string = false;
+                    out.push('"');
+                    i += 1;
+                }
+                '\n' => {
+                    out.push_str("\\n");
+                    i += 1;
+                }
+                '\r' => {
+                    out.push_str("\\r");
+                    i += 1;
+                }
+                '\t' => {
+                    out.push_str("\\t");
+                    i += 1;
+                }
+                ch if (ch as u32) < 0x20 => {
+                    out.push(' ');
+                    i += 1;
+                }
+                '\\' => {
+                    if i + 1 >= n {
+                        out.push_str("\\\\");
+                        i += 1;
+                        continue;
+                    }
+                    let next = chars[i + 1];
+                    match next {
+                        '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => {
+                            out.push('\\');
+                            out.push(next);
+                            i += 2;
+                        }
+                        'u' => {
+                            let valid_u = i + 5 < n
+                                && chars[i + 2..i + 6].iter().all(|h| h.is_ascii_hexdigit());
+                            if valid_u {
+                                out.push('\\');
+                                out.push('u');
+                                i += 2;
+                            } else {
+                                out.push_str("\\\\");
+                                i += 1;
+                            }
+                        }
+                        _ => {
+                            // Unescaped LaTeX command or stray backslash (e.g. \Delta, \sqrt, \pi)
+                            out.push_str("\\\\");
+                            i += 1;
+                        }
+                    }
+                }
+                other => {
+                    out.push(other);
+                    i += 1;
+                }
+            }
+        } else {
+            match c {
+                '"' => {
+                    in_string = true;
+                    out.push('"');
+                    i += 1;
+                }
+                ',' => {
+                    let mut j = i + 1;
+                    while j < n && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j < n && matches!(chars[j], '}' | ']') {
+                        // Drop trailing comma before closing brace/bracket
+                        i += 1;
+                    } else {
+                        out.push(',');
+                        i += 1;
+                    }
+                }
+                other => {
+                    out.push(other);
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Normalizes common LLM variations inside visual `blocks`:
+/// e.g. recovering `"code"` / `"content"` / `"snippet"` / `"source"` strings into `"lines": [...]`
+/// for `type: "code"` blocks so code examples never render as an empty box.
+fn normalize_board_blocks(val: &mut Value) {
+    let Some(blocks) = val.get_mut("blocks").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for block in blocks.iter_mut() {
+        let Some(obj) = block.as_object_mut() else {
+            continue;
+        };
+        let is_code = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("code"));
+        if !is_code {
+            continue;
+        }
+        let has_lines = obj
+            .get("lines")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        if has_lines {
+            continue;
+        }
+        let fallback_str = ["code", "content", "snippet", "source"]
+            .into_iter()
+            .find_map(|k| obj.get(k).and_then(Value::as_str))
+            .map(str::to_string);
+        if let Some(raw) = fallback_str {
+            let trimmed = raw.trim_matches('\n');
+            if !trimmed.is_empty() {
+                let lines: Vec<Value> = trimmed
+                    .lines()
+                    .map(|l| Value::String(l.to_string()))
+                    .collect();
+                obj.insert("lines".to_string(), Value::Array(lines));
+            }
+        }
+    }
+}
+
+fn format_step_heading(idx: usize, raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return format!("Step {}", idx + 1);
+    }
+    let lower = t.to_lowercase();
+    if lower.starts_with("step ") || lower.starts_with("bước ") {
+        return t.to_string();
+    }
+    let mut digits = 0usize;
+    for ch in t.chars() {
+        if ch.is_ascii_digit() {
+            digits += 1;
+        } else {
+            if digits > 0 && matches!(ch, '.' | ')' | ':') {
+                return t.to_string();
+            }
+            break;
+        }
+    }
+    format!("{}. {}", idx + 1, t)
+}
+
+/// Parses Gemini's StudyBoard JSON leniently: repairs LLM escape/newline/comma issues, strips
+/// explicit `null` values (which otherwise break serde `String`/`Vec` fields), and isolates
+/// individual malformed visual blocks so one imperfect block can NEVER throw away the lesson!
 fn parse_raw_board_lenient(raw_json: &str) -> Result<RawBoardJson, String> {
     let payload = extract_json_payload(raw_json);
-    let mut val: Value =
-        serde_json::from_str(payload).map_err(|e| format!("json syntax error: {e}"))?;
+    let mut val: Value = match serde_json::from_str(payload) {
+        Ok(v) => v,
+        Err(_) => {
+            let repaired = sanitize_llm_json(payload);
+            let repaired_payload = extract_json_payload(&repaired);
+            serde_json::from_str(repaired_payload).map_err(|e| format!("json syntax error: {e}"))?
+        }
+    };
+    if let Value::String(inner) = val {
+        let inner_payload = extract_json_payload(&inner);
+        val = match serde_json::from_str(inner_payload) {
+            Ok(v) => v,
+            Err(_) => {
+                let repaired = sanitize_llm_json(inner_payload);
+                serde_json::from_str(extract_json_payload(&repaired))
+                    .map_err(|e| format!("nested json syntax error: {e}"))?
+            }
+        };
+    }
     strip_json_nulls(&mut val);
+    normalize_board_blocks(&mut val);
 
     // Fast path: clean full-struct decode
     if let Ok(parsed) = serde_json::from_value::<RawBoardJson>(val.clone()) {
@@ -714,14 +905,25 @@ fn parse_raw_board_lenient(raw_json: &str) -> Result<RawBoardJson, String> {
 }
 
 fn extract_direct_json_arg(args: &Value, key: &str) -> Option<String> {
-    args.get(key).and_then(|v| match v {
+    if let Some(found) = args.get(key).and_then(|v| match v {
         Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
         Value::Object(_) => Some(v.to_string()),
         _ => None,
-    })
+    }) {
+        return Some(found);
+    }
+    // Recover if the model placed `steps` / `blocks` directly at the top level of `args`.
+    if args.get("steps").is_some() || args.get("blocks").is_some() {
+        return Some(args.to_string());
+    }
+    None
 }
 
-async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>) -> ToolResult {
+async fn study_board_handler(
+    args: Value,
+    event_tx: broadcast::Sender<AppEvent>,
+    camera: crate::camera::CameraHandle,
+) -> ToolResult {
     let action = args
         .get("action")
         .and_then(|v| v.as_str())
@@ -756,13 +958,35 @@ async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
         );
     }
 
-    let topic = args
+    let direct_json_arg = extract_direct_json_arg(&args, "board_json");
+    let mut parsed_direct: Option<RawBoardJson> = None;
+    let mut direct_parse_err: Option<String> = None;
+    if let Some(ref raw_direct) = direct_json_arg {
+        match parse_raw_board_lenient(raw_direct) {
+            Ok(p) => parsed_direct = Some(p),
+            Err(e) => direct_parse_err = Some(e),
+        }
+    }
+
+    let mut topic = args
         .get("topic")
+        .or_else(|| args.get("title"))
+        .or_else(|| args.get("question"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
+    if topic.is_empty()
+        && let Some(ref parsed) = parsed_direct
+    {
+        if !parsed.title.trim().is_empty() {
+            topic = parsed.title.trim().to_string();
+        } else if !parsed.summary.trim().is_empty() {
+            topic = parsed.summary.trim().to_string();
+        }
+    }
     if topic.is_empty() {
+        tracing::warn!("study_board rejected: missing topic and no usable board_json title");
         return ToolResult::err("topic is required when opening study_board");
     }
 
@@ -792,6 +1016,11 @@ async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
         .map(str::to_lowercase)
         .unwrap_or_else(|| default_source.to_string());
 
+    tracing::info!(
+        "study_board open: topic={topic:?}, subject={subject}, source={source}, art_mode={art_mode}, has_direct_json={}",
+        direct_json_arg.is_some()
+    );
+
     let language = args
         .get("language")
         .and_then(|v| v.as_str())
@@ -803,46 +1032,45 @@ async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
     // INSTANT DIRECT PATH (<50ms, ZERO extra REST API call, ZERO 20/day Free-Tier quota!):
     // When Gemini Live supplies compact `board_json` directly for a text lesson, render immediately!
     if !art_mode
-        && source != "screen"
-        && source != "clipboard"
-        && let Some(raw_direct) = extract_direct_json_arg(&args, "board_json")
+        && !matches!(
+            source.as_str(),
+            "screen" | "clipboard" | "camera" | "webcam"
+        )
     {
-        match parse_raw_board_lenient(&raw_direct) {
-            Ok(parsed) => {
-                let board = StudyBoardData {
-                    title: if parsed.title.trim().is_empty() {
-                        topic.clone()
-                    } else {
-                        parsed.title
-                    },
-                    subject: if parsed.subject.trim().is_empty() {
-                        subject
-                    } else {
-                        parsed.subject
-                    },
-                    level: parsed.level,
-                    summary: parsed.summary,
-                    model_used: "gemini-live-direct".to_string(),
-                    steps: parsed.steps,
-                    blocks: parsed.blocks,
-                    art_study: None,
-                };
-                let step_count = board.steps.len();
-                let voice_summary = build_voice_brief(&board);
-                let _ = event_tx.send(AppEvent::StudyVisual(Box::new(board)));
-                tracing::info!(
-                    "study_board rendered instantly via direct board_json ({step_count} steps)"
-                );
-                return ToolResult::ok(format!(
-                    "[STUDY VISUAL BOARD OPENED INSTANTLY ({step_count} steps) — guide the user aloud warmly while referring to what is now visible on their screen. \
-                     STICKY TEACHING MODE ACTIVE: whenever the user switches to a new question/topic, call study_board(action='open', topic=<new topic>, board_json=<compact JSON>) again immediately so the board refreshes live!]\n\n{voice_summary}"
-                ));
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "study_board direct board_json parse failed ({e}); falling back to Study Brain REST"
-                );
-            }
+        if let Some(parsed) = parsed_direct {
+            let board = StudyBoardData {
+                title: if parsed.title.trim().is_empty() {
+                    topic.clone()
+                } else {
+                    parsed.title
+                },
+                subject: if parsed.subject.trim().is_empty() {
+                    subject
+                } else {
+                    parsed.subject
+                },
+                level: parsed.level,
+                summary: parsed.summary,
+                model_used: "gemini-live-direct".to_string(),
+                steps: parsed.steps,
+                blocks: parsed.blocks,
+                art_study: None,
+            };
+            let board_title = board.title.clone();
+            let step_count = board.steps.len();
+            let _ = event_tx.send(AppEvent::StudyVisual(Box::new(board)));
+            tracing::info!(
+                "study_board rendered instantly via direct board_json ({step_count} steps)"
+            );
+            return ToolResult::ok(format!(
+                "[STUDY VISUAL BOARD OPENED ({step_count} steps: '{board_title}') — now visible on screen. \
+                 Speak briefly and warmly in {language} to introduce Step 1. \
+                 Refresh with study_board(action='open', topic=<new topic>, board_json=...) on new questions.]"
+            ));
+        } else if let Some(err) = direct_parse_err {
+            tracing::warn!(
+                "study_board direct board_json parse failed even after repair ({err}); falling back to Study Brain REST"
+            );
         }
     }
 
@@ -867,6 +1095,12 @@ async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
     );
 
     let captured: Option<CapturedImage> = match source.as_str() {
+        "camera" | "webcam" => {
+            match crate::camera::capture_camera_for_study(&camera, &event_tx).await {
+                Ok(img) => Some(img),
+                Err(e) => return ToolResult::err(e),
+            }
+        }
         "clipboard" => {
             let tx_cap = event_tx.clone();
             match tokio::task::spawn_blocking(move || capture_clipboard_png(Some(&tx_cap))).await {
@@ -884,7 +1118,11 @@ async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
                 Err(e) => return ToolResult::err(format!("screen capture failed: {e}")),
             }
         }
-        _ => None,
+        _ => {
+            // Only chime for slow text REST calls once validation & source checks have passed.
+            let _ = event_tx.send(AppEvent::PlayChime(crate::ChimeKind::StartAck));
+            None
+        }
     };
 
     progress_guard.update(
@@ -927,8 +1165,8 @@ async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
         Ok(res) => res,
         Err(e) => {
             // ZERO-QUOTA RESILIENCE: Never tell the user the board is broken just because
-            // secondary REST hit Google's 20/day Free Tier limit!
-            if art_mode && let Some(img) = captured {
+            // secondary REST hit Google's Free Tier limit or timed out!
+            if art_mode && let Some(ref img) = captured {
                 tracing::warn!(
                     "study_board Art Study REST unavailable ({e}); rendering local Art Studio + Live Vision!"
                 );
@@ -936,8 +1174,8 @@ async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
                     "🎨 Đang phân tích ảnh Art Study cục bộ (Value / Sketch / Màu HEX)...",
                     0.85,
                 );
-                let jpeg_opt = captured_to_jpeg(&img).ok();
-                let img_bytes = img.bytes;
+                let jpeg_opt = captured_to_jpeg(img).ok();
+                let img_bytes = img.bytes.clone();
                 let art_study = tokio::task::spawn_blocking(move || {
                     build_art_study_data(&img_bytes, RawArtMeta::default())
                 })
@@ -982,7 +1220,7 @@ async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
                     };
                     let _ = event_tx.send(AppEvent::StudyVisual(Box::new(board)));
                     let msg = format!(
-                        "[ART STUDY VISUAL BOARD OPENED LOCALLY with Rule-of-Thirds grid, Value Study, Live Sketch Replay, and extracted HEX palette ({}) — explain the painting's composition, lighting/values, color harmony, and brush steps warmly in {language} using the attached screenshot!]",
+                        "[ART STUDY VISUAL BOARD OPENED LOCALLY with Rule-of-Thirds grid, Value Study, Live Sketch Replay, and extracted HEX palette ({}) — explain the painting's composition, lighting/values, color harmony, and brush steps warmly in {language} using the attached image!]",
                         hexes.join(", ")
                     );
                     if let Some(jpeg) = jpeg_opt {
@@ -990,28 +1228,36 @@ async fn study_board_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
                     }
                     return ToolResult::ok(msg);
                 }
-            } else if let Some(ref img) = captured
+            }
+            if let Some(ref img) = captured
                 && let Ok(jpeg) = captured_to_jpeg(img)
             {
                 tracing::warn!(
-                    "study_board screen REST unavailable ({e}); handing screenshot to Live to populate board_json"
+                    "study_board visual REST unavailable ({e}); handing captured image to Live to populate board_json"
                 );
                 return ToolResult::ok_with_image(
                     format!(
-                        "[ACTION REQUIRED — DIRECT BOARD MODE: Secondary REST quota is full. Read the attached crisp screenshot ({}), then IMMEDIATELY call study_board(action=\"open\", topic={topic:?}, source=\"text\", board_json=<compact JSON with title, subject, summary, steps, blocks>) so the Study Visual board renders in <50ms without using REST quota! Do NOT tell the user the board is broken.]",
+                        "[ACTION REQUIRED — STEP 2 DIRECT BOARD MODE: Secondary REST is busy right now ({e}). \
+                         This is NOT a failed tool call — read the attached image ({}), then IMMEDIATELY call \
+                         study_board(action=\"open\", topic={topic:?}, subject={subject:?}, source=\"text\", \
+                         board_json=<compact valid JSON using clean Unicode math like x², √, Δ, π — NEVER raw LaTeX backslashes>) \
+                         so the Study Visual board renders locally in <50ms! Never tell the user the visual board is unavailable.]",
                         img.source_desc
                     ),
                     jpeg,
                 );
-            } else if e.contains(REST_QUOTA_EXHAUSTED_TAG) {
-                tracing::warn!(
-                    "study_board REST quota exhausted; asking Gemini Live to supply direct board_json"
-                );
-                return ToolResult::ok(format!(
-                    "[ACTION REQUIRED — DIRECT BOARD MODE: Secondary REST quota is full for today, so render the board directly right now! IMMEDIATELY call study_board(action=\"open\", topic={topic:?}, subject={subject:?}, source=\"text\", board_json=<compact JSON string with {{\"title\",\"subject\",\"level\",\"summary\",\"steps\":[{{\"heading\",\"body\",\"formula\",\"highlight\"}}],\"blocks\":[...]}}>) in this next step — it renders in <50ms with ZERO REST quota! Do NOT say the board is broken.]"
-                ));
             }
-            return ToolResult::err(e);
+            tracing::warn!(
+                "study_board REST unavailable ({e}); instructing Gemini Live to populate direct board_json"
+            );
+            return ToolResult::ok(format!(
+                "[ACTION REQUIRED — STEP 2 DIRECT BOARD MODE: Secondary REST is temporarily busy or exhausted ({e}), \
+                 so render the board directly right now! This is NOT a tool failure — IMMEDIATELY call \
+                 study_board(action=\"open\", topic={topic:?}, subject={subject:?}, source=\"text\", \
+                 board_json=<compact valid JSON string with {{\"title\",\"subject\",\"level\",\"summary\",\"steps\":[{{\"heading\",\"body\",\"formula\",\"highlight\"}}],\"blocks\":[...]}} \
+                 using clean Unicode math like x², √, Δ, π and NO raw LaTeX backslashes>) in your next tool call so the board opens in <50ms! \
+                 Never tell the user the visual board cannot be used.]"
+            ));
         }
     };
     progress_guard.update(
@@ -1934,11 +2180,7 @@ impl StudyBoardState {
                             .inner_margin(egui::Margin::symmetric(12, 9))
                             .show(ui, |ui| {
                                 ui.set_width((ui.available_width() - 4.0).max(160.0));
-                                let head = if step.heading.trim().is_empty() {
-                                    format!("Step {}", idx + 1)
-                                } else {
-                                    format!("{}. {}", idx + 1, step.heading.trim())
-                                };
+                                let head = format_step_heading(idx, &step.heading);
                                 ui.label(
                                     RichText::new(head)
                                         .size(13.0)
@@ -2898,6 +3140,9 @@ fn draw_code_block(
     highlight_lines: &[usize],
     accent: Color32,
 ) {
+    if lines.is_empty() {
+        return;
+    }
     egui::Frame::new()
         .fill(Color32::from_rgb(10, 11, 24))
         .stroke(Stroke::new(
@@ -2909,10 +3154,13 @@ fn draw_code_block(
         .show(ui, |ui| {
             ui.set_width((ui.available_width() - 4.0).max(160.0));
             ui.horizontal(|ui| {
-                let lbl = if title.trim().is_empty() {
-                    format!("CODE · {}", language.to_uppercase())
-                } else {
-                    format!("{} · {}", title.trim(), language.to_uppercase())
+                let lang = language.trim().to_uppercase();
+                let t = title.trim();
+                let lbl = match (t.is_empty(), lang.is_empty()) {
+                    (true, true) => "CODE".to_string(),
+                    (true, false) => format!("CODE · {lang}"),
+                    (false, true) => t.to_string(),
+                    (false, false) => format!("{t} · {lang}"),
                 };
                 ui.label(
                     RichText::new(lbl)
@@ -3122,6 +3370,7 @@ mod tests {
                 }
             }),
             tx.clone(),
+            crate::camera::CameraHandle::new_noop_for_test(),
         )
         .await;
         assert!(
@@ -3144,23 +3393,109 @@ mod tests {
         }
 
         // 2. Voice navigation actions (next_step / prev_step / show_all / close)
-        let r_next =
-            study_board_handler(serde_json::json!({"action": "next_step"}), tx.clone()).await;
+        let cam = crate::camera::CameraHandle::new_noop_for_test();
+        let r_next = study_board_handler(
+            serde_json::json!({"action": "next_step"}),
+            tx.clone(),
+            cam.clone(),
+        )
+        .await;
         assert!(!r_next.is_error);
         assert!(matches!(rx.try_recv(), Ok(AppEvent::StudyVisualStep(s)) if s == "next"));
 
-        let r_prev =
-            study_board_handler(serde_json::json!({"action": "prev_step"}), tx.clone()).await;
+        let r_prev = study_board_handler(
+            serde_json::json!({"action": "prev_step"}),
+            tx.clone(),
+            cam.clone(),
+        )
+        .await;
         assert!(!r_prev.is_error);
         assert!(matches!(rx.try_recv(), Ok(AppEvent::StudyVisualStep(s)) if s == "prev"));
 
-        let r_all =
-            study_board_handler(serde_json::json!({"action": "show_all"}), tx.clone()).await;
+        let r_all = study_board_handler(
+            serde_json::json!({"action": "show_all"}),
+            tx.clone(),
+            cam.clone(),
+        )
+        .await;
         assert!(!r_all.is_error);
         assert!(matches!(rx.try_recv(), Ok(AppEvent::StudyVisualStep(s)) if s == "all"));
 
-        let r_close = study_board_handler(serde_json::json!({"action": "close"}), tx).await;
+        let r_close = study_board_handler(serde_json::json!({"action": "close"}), tx, cam).await;
         assert!(!r_close.is_error);
         assert!(matches!(rx.try_recv(), Ok(AppEvent::CloseStudyVisual)));
+    }
+
+    #[test]
+    fn sanitize_llm_json_recovers_latex_backslashes_raw_newlines_and_trailing_commas() {
+        let broken = "{\n  \"title\": \"Phương trình bậc 2\",\n  \"summary\": \"Tính \\Delta = b^2 - 4ac\nvà \\sqrt{\\Delta} \\pi\",\n  \"steps\": [\n    { \"heading\": \"Bước 1\", \"body\": \"Tính \\alpha + \\gamma\", },\n  ],\n}";
+        let parsed = parse_raw_board_lenient(broken).expect("broken LLM JSON must be repaired");
+        assert_eq!(parsed.title, "Phương trình bậc 2");
+        assert!(parsed.summary.contains("\\Delta"));
+        assert!(parsed.summary.contains("\\sqrt{\\Delta}"));
+        assert_eq!(parsed.steps.len(), 1);
+        assert!(parsed.steps[0].body.contains("\\alpha"));
+    }
+
+    #[tokio::test]
+    async fn study_board_handler_infers_topic_from_board_json_title_and_parses_latex() {
+        let (tx, mut rx) = broadcast::channel(8);
+        let cam = crate::camera::CameraHandle::new_noop_for_test();
+        let res = study_board_handler(
+            serde_json::json!({
+                "action": "open",
+                "source": "text",
+                "board_json": "{\"title\":\"Định lý Pytago\",\"summary\":\"a^2 + b^2 = c^2\",\"steps\":[{\"heading\":\"Công thức\",\"body\":\"c = \\sqrt{a^2 + b^2}\"}],}"
+            }),
+            tx,
+            cam,
+        )
+        .await;
+        assert!(
+            !res.is_error,
+            "should succeed via inferred topic: {}",
+            res.output
+        );
+        match rx.try_recv() {
+            Ok(AppEvent::StudyVisual(board)) => {
+                assert_eq!(board.title, "Định lý Pytago");
+                assert!(board.steps[0].body.contains("\\sqrt{a^2 + b^2}"));
+            }
+            other => panic!("expected AppEvent::StudyVisual, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn code_block_normalizer_recovers_code_string_into_lines() {
+        let raw = r#"{
+            "title": "Ví dụ Rust",
+            "summary": "Ownership",
+            "steps": [{"heading": "1. Khai báo", "body": "Xem code"}],
+            "blocks": [
+                {"type": "code", "title": "Ví dụ hoàn chỉnh", "language": "", "code": "let x = 5;\nprintln!(\"{x}\");"}
+            ]
+        }"#;
+        let parsed = parse_raw_board_lenient(raw).expect("code string must populate lines");
+        assert_eq!(parsed.blocks.len(), 1);
+        match &parsed.blocks[0] {
+            VisualBlock::Code { lines, .. } => {
+                assert_eq!(
+                    lines,
+                    &vec!["let x = 5;".to_string(), "println!(\"{x}\");".to_string()]
+                );
+            }
+            other => panic!("expected Code block, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn format_step_heading_avoids_double_numbering() {
+        assert_eq!(
+            format_step_heading(0, "1. Khai báo biến"),
+            "1. Khai báo biến"
+        );
+        assert_eq!(format_step_heading(1, "Bước 2: So sánh"), "Bước 2: So sánh");
+        assert_eq!(format_step_heading(0, "Khai báo biến"), "1. Khai báo biến");
+        assert_eq!(format_step_heading(2, ""), "Step 3");
     }
 }

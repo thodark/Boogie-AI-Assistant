@@ -1,10 +1,11 @@
 use std::time::Instant;
 
 const SPEECH_THRESHOLD: f32 = 0.018;
+const BARGE_IN_MIN_LEVEL: f32 = 0.11;
 const BARGE_IN_RATIO: f32 = 1.45;
 const SPEAKER_TAIL_SECS: f64 = 0.40;
-const SPEECH_HANGOVER_SECS: f64 = 0.45;
-const STREAM_END_SILENCE_SECS: f64 = 0.75;
+const SPEECH_HANGOVER_SECS: f64 = 0.32;
+const STREAM_END_SILENCE_SECS: f64 = 0.55;
 const PTT_RELEASE_TAIL_SECS: f64 = 0.12;
 
 pub struct EchoGuard {
@@ -60,15 +61,18 @@ impl EchoGuard {
             }
         }
 
-        let voice_detected = if !in_speaker_tail || self.recent_output_level < 0.01 {
+        let voice_detected = if !in_speaker_tail {
             mic_level > SPEECH_THRESHOLD
+        } else if self.recent_output_level < 0.01 {
+            // Leading silence chunks right as playback starts: require clear barge-in threshold
+            mic_level > BARGE_IN_MIN_LEVEL
         } else {
             let ratio = mic_level / (self.recent_output_level + 1e-6);
             if self.sample_count < 100 && ratio > self.learned_ratio * 0.8 && ratio < 4.0 {
                 self.sample_count += 1;
                 self.learned_ratio = self.learned_ratio * 0.95 + ratio * 0.05;
             }
-            mic_level > 0.06 && ratio > self.learned_ratio
+            mic_level > BARGE_IN_MIN_LEVEL && ratio > self.learned_ratio
         };
 
         if voice_detected {
@@ -165,19 +169,19 @@ mod tests {
             eg.evaluate_mic(0.0, false, t0 + Duration::from_millis(200)),
             MicDecision::SendAudio
         );
-        // 550ms silence: suppressed, not yet streamEnd
+        // 400ms silence: suppressed, not yet streamEnd
         assert_eq!(
-            eg.evaluate_mic(0.0, false, t0 + Duration::from_millis(550)),
+            eg.evaluate_mic(0.0, false, t0 + Duration::from_millis(400)),
             MicDecision::Suppress
         );
-        // 800ms silence: emits SendStreamEnd once
+        // 600ms silence: emits SendStreamEnd once
         assert_eq!(
-            eg.evaluate_mic(0.0, false, t0 + Duration::from_millis(800)),
+            eg.evaluate_mic(0.0, false, t0 + Duration::from_millis(600)),
             MicDecision::SendStreamEnd
         );
         // Subsequent silence does not spam SendStreamEnd
         assert_eq!(
-            eg.evaluate_mic(0.0, false, t0 + Duration::from_millis(1100)),
+            eg.evaluate_mic(0.0, false, t0 + Duration::from_millis(800)),
             MicDecision::Suppress
         );
     }
@@ -217,6 +221,28 @@ mod tests {
         assert_eq!(
             eg.evaluate_mic(0.0, false, t0 + Duration::from_millis(800)),
             MicDecision::Suppress
+        );
+    }
+
+    #[test]
+    fn suppresses_headset_baseline_noise_during_leading_tts_silence() {
+        let mut eg = EchoGuard::new();
+        let t0 = Instant::now();
+        eg.note_output(0.0);
+        // Ambient headset baseline noise (~0.08) right as playback starts must stay suppressed
+        assert_eq!(
+            eg.evaluate_mic(0.08, true, t0 + Duration::from_millis(20)),
+            MicDecision::Suppress
+        );
+        // Subsequent silence must NOT emit spurious SendStreamEnd
+        assert_eq!(
+            eg.evaluate_mic(0.0, false, t0 + Duration::from_millis(600)),
+            MicDecision::Suppress
+        );
+        // Real human barge-in clearly above BARGE_IN_MIN_LEVEL still cuts through
+        assert_eq!(
+            eg.evaluate_mic(0.25, true, t0 + Duration::from_millis(620)),
+            MicDecision::SendAudio
         );
     }
 }

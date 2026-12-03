@@ -94,7 +94,8 @@ async fn capture_screen_vision(args: Value, event_tx: broadcast::Sender<AppEvent
                                     format!(
                                         "Here is the brand-new screenshot (capture #{cap_id}, active window: '{win_title}', monitor {monitor}, {out_w}x{out_h}, {kb} KB JPEG, scale {:.2}). \
                                          Ignore any previous screenshots or older tabs and look only at this image. \
-                                         Speak aloud naturally and concisely in the user's language (no markdown or LaTeX) to answer their question.",
+                                         Speak aloud naturally and concisely in the user's language (no markdown or LaTeX) to answer their question. \
+                                         DO NOT call screen_process, study_solve, camera_look, clipboard_read, or any other tool — the screenshot is ALREADY attached right here; answer aloud directly from this image.",
                                         info.scale_factor
                                     ),
                                     jpeg,

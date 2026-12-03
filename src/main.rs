@@ -1,5 +1,6 @@
 mod actions;
 mod audio;
+mod camera;
 mod config;
 mod confirm;
 mod dashboard;
@@ -16,7 +17,7 @@ mod tools;
 mod util;
 
 use std::io::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, broadcast, mpsc};
@@ -36,6 +37,7 @@ const STUDY_TOOL_TIMEOUT_SECS: u64 = 180;
 const MONITOR_CHECK_INTERVAL_SECS: u64 = 60;
 const MAX_SESSION_AGE_SECS: u64 = 14 * 60; // Proactive clean refresh before 15m audio limit
 const MAX_LOG_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const VISION_LOOP_COOLDOWN_SECS: u64 = 8;
 
 #[derive(Clone)]
 struct TeeMakeWriter {
@@ -246,6 +248,7 @@ pub enum AppEvent {
     StudyVisual(Box<study_visual::StudyBoardData>),
     StudyVisualStep(String),
     CloseStudyVisual,
+    CameraLiveState(bool),
     Shutdown,
 }
 
@@ -353,11 +356,13 @@ fn main() {
 
     let (event_tx, _) = broadcast::channel::<AppEvent>(4096);
     let (mic_tx, mic_rx) = mpsc::channel::<Vec<u8>>(200);
+    let (live_video_tx, live_video_rx) = mpsc::channel::<Vec<u8>>(2);
     let (confirm_tx, confirm_rx) = mpsc::channel::<ConfirmResponse>(8);
     let (interrupt_tx, interrupt_rx) = mpsc::channel::<()>(8);
     let (config_tx, config_rx) = mpsc::channel::<config::ApiConfig>(8);
 
     let speaker_queued = Arc::new(AtomicUsize::new(0));
+    let last_speech_epoch_ms = Arc::new(AtomicU64::new(0));
     let playback_slot: PlaybackSlot = Arc::new(StdMutex::new(None));
     let audio_cmd_tx = spawn_audio_manager(
         initial_cfg.as_ref().and_then(|c| c.input_device.clone()),
@@ -368,8 +373,18 @@ fn main() {
         event_tx.clone(),
     );
 
+    let camera_handle = camera::spawn_camera_manager(
+        initial_cfg
+            .as_ref()
+            .is_none_or(config::ApiConfig::camera_enabled),
+        initial_cfg.as_ref().and_then(|c| c.camera_device.clone()),
+        live_video_tx,
+        Arc::clone(&last_speech_epoch_ms),
+        event_tx.clone(),
+    );
+
     let mut tool_registry = tools::ToolRegistry::new();
-    actions::register_all(&mut tool_registry, event_tx.clone());
+    actions::register_all(&mut tool_registry, event_tx.clone(), camera_handle.clone());
     let tool_registry = Arc::new(tool_registry);
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -384,6 +399,7 @@ fn main() {
     let tools_sup = tool_registry.clone();
     let cfg_sup = initial_cfg.clone();
     let latest_cfg_sup = latest_cfg.clone();
+    let camera_sup = camera_handle.clone();
 
     rt.spawn(async move {
         run_supervisor(
@@ -391,10 +407,13 @@ fn main() {
             latest_cfg_sup,
             config_rx,
             audio_cmd_tx,
+            camera_sup,
             tools_sup,
             event_tx_sup,
             shared_sup,
             mic_rx,
+            live_video_rx,
+            last_speech_epoch_ms,
             playback_slot,
             speaker_queued,
             confirm_rx,
@@ -412,11 +431,15 @@ fn main() {
         confirm_tx,
         interrupt_tx,
         config_tx,
+        camera_handle.clone(),
         initial_cfg,
         initial_cfg_err,
     ) {
         tracing::error!("gui: {e}");
     }
+
+    // Release camera immediately on window close so hardware LED shuts off cleanly
+    camera_handle.shutdown();
 
     // Ensure conversation memory is saved cleanly even when user closes the window via 'X'
     let _ = event_tx.send(AppEvent::Shutdown);
@@ -447,10 +470,13 @@ async fn run_supervisor(
     latest_cfg: Arc<Mutex<Option<config::ApiConfig>>>,
     mut config_rx: mpsc::Receiver<config::ApiConfig>,
     audio_cmd_tx: std::sync::mpsc::Sender<AudioCmd>,
+    camera_handle: camera::CameraHandle,
     tools: Arc<tools::ToolRegistry>,
     event_tx: broadcast::Sender<AppEvent>,
     shared: Arc<Mutex<SharedState>>,
     mic_rx: mpsc::Receiver<Vec<u8>>,
+    live_video_rx: mpsc::Receiver<Vec<u8>>,
+    last_speech_epoch_ms: Arc<AtomicU64>,
     playback_slot: PlaybackSlot,
     speaker_queued: Arc<AtomicUsize>,
     confirm_rx: mpsc::Receiver<ConfirmResponse>,
@@ -471,6 +497,7 @@ async fn run_supervisor(
                         input_device: c.input_device.clone(),
                         output_device: c.output_device.clone(),
                     });
+                    camera_handle.update_config(c.camera_enabled(), c.camera_device.clone());
                     c
                 }
                 None => return,
@@ -495,6 +522,7 @@ async fn run_supervisor(
     let active_cfg = Arc::new(Mutex::new(cfg));
     let config_rx = Arc::new(Mutex::new(config_rx));
     let mic_rx = Arc::new(Mutex::new(mic_rx));
+    let live_video_rx = Arc::new(Mutex::new(live_video_rx));
     let confirm_rx = Arc::new(Mutex::new(confirm_rx));
     let interrupt_rx = Arc::new(Mutex::new(interrupt_rx));
 
@@ -503,10 +531,13 @@ async fn run_supervisor(
         let latest_cfg_run = latest_cfg.clone();
         let config_rx_run = config_rx.clone();
         let audio_cmd_run = audio_cmd_tx.clone();
+        let camera_run = camera_handle.clone();
         let tools_run = tools.clone();
         let event_tx_run = event_tx.clone();
         let shared_run = shared.clone();
         let mic_rx_run = mic_rx.clone();
+        let live_video_rx_run = live_video_rx.clone();
+        let speech_epoch_run = Arc::clone(&last_speech_epoch_ms);
         let playback_slot_run = playback_slot.clone();
         let speaker_q_run = speaker_queued.clone();
         let confirm_rx_run = confirm_rx.clone();
@@ -518,10 +549,13 @@ async fn run_supervisor(
                 latest_cfg_run,
                 config_rx_run,
                 audio_cmd_run,
+                camera_run,
                 tools_run,
                 event_tx_run,
                 shared_run,
                 mic_rx_run,
+                live_video_rx_run,
+                speech_epoch_run,
                 playback_slot_run,
                 speaker_q_run,
                 confirm_rx_run,
@@ -549,7 +583,45 @@ async fn run_supervisor(
 struct ToolBatchOutcome {
     responses: Vec<gemini::FunctionResponse>,
     vision_turns: Vec<(Vec<u8>, String)>,
+    vision_is_camera: bool,
     saw_untrusted: bool,
+}
+
+fn vision_capture_medium(tool_name: &str, args: &serde_json::Value) -> Option<&'static str> {
+    match tool_name {
+        "camera_look" => Some("camera"),
+        "screen_process" => Some("screen"),
+        "study_solve" => {
+            let src = args
+                .get("source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("screen")
+                .trim()
+                .to_ascii_lowercase();
+            match src.as_str() {
+                "camera" | "webcam" => Some("camera"),
+                "clipboard" => Some("clipboard"),
+                "text" | "none" => None,
+                _ => Some("screen"),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_vision_loop_repeat(
+    last: Option<(&'static str, u64, Instant)>,
+    medium: &'static str,
+    current_turn_seq: u64,
+    now: Instant,
+) -> bool {
+    matches!(
+        last,
+        Some((prev_medium, prev_seq, prev_at))
+            if prev_medium == medium
+                && prev_seq == current_turn_seq
+                && now.duration_since(prev_at) < Duration::from_secs(VISION_LOOP_COOLDOWN_SECS)
+    )
 }
 
 fn config_requires_reconnect(old: &config::ApiConfig, new: &config::ApiConfig) -> bool {
@@ -569,10 +641,13 @@ async fn apply_config_update(
     latest_cfg: &Arc<Mutex<Option<config::ApiConfig>>>,
     shared: &Arc<Mutex<SharedState>>,
     audio_cmd_tx: &std::sync::mpsc::Sender<AudioCmd>,
+    camera_handle: &camera::CameraHandle,
     event_tx: &broadcast::Sender<AppEvent>,
 ) -> bool {
     let devices_changed =
         cfg.input_device != new_cfg.input_device || cfg.output_device != new_cfg.output_device;
+    let camera_changed = cfg.camera_enabled() != new_cfg.camera_enabled()
+        || cfg.camera_device != new_cfg.camera_device;
     let reconnect_needed = config_requires_reconnect(cfg, &new_cfg);
 
     {
@@ -592,18 +667,22 @@ async fn apply_config_update(
             output_device: new_cfg.output_device.clone(),
         });
     }
+    if camera_changed {
+        camera_handle.update_config(new_cfg.camera_enabled(), new_cfg.camera_device.clone());
+    }
 
     *cfg = new_cfg.clone();
     *latest_cfg.lock().await = Some(new_cfg.clone());
     *active_cfg.lock().await = new_cfg;
     let _ = event_tx.send(AppEvent::Log("Settings saved".to_string()));
     tracing::info!(
-        "settings updated (ptt={}, proactive={}, ai_mem={}, graphics={}, theme={}, reconnect={reconnect_needed}, audio_reload={devices_changed})",
+        "settings updated (ptt={}, proactive={}, ai_mem={}, graphics={}, theme={}, cam={}, reconnect={reconnect_needed}, audio_reload={devices_changed})",
         cfg.push_to_talk(),
         cfg.proactive_audio(),
         cfg.auto_memory_consolidation(),
         cfg.graphics_quality().as_str(),
         cfg.color_theme().as_str(),
+        cfg.camera_enabled(),
     );
     reconnect_needed
 }
@@ -617,13 +696,14 @@ async fn sleep_or_reconfig(
     config_rx: &Arc<Mutex<mpsc::Receiver<config::ApiConfig>>>,
     shared: &Arc<Mutex<SharedState>>,
     audio_cmd_tx: &std::sync::mpsc::Sender<AudioCmd>,
+    camera_handle: &camera::CameraHandle,
     event_tx: &broadcast::Sender<AppEvent>,
 ) -> bool {
     let mut cg = config_rx.lock().await;
     tokio::select! {
         _ = tokio::time::sleep(Duration::from_secs(secs)) => false,
         Some(new_cfg) = cg.recv() => {
-            apply_config_update(cfg, new_cfg, active_cfg, latest_cfg, shared, audio_cmd_tx, event_tx).await;
+            apply_config_update(cfg, new_cfg, active_cfg, latest_cfg, shared, audio_cmd_tx, camera_handle, event_tx).await;
             true
         }
     }
@@ -635,10 +715,13 @@ async fn run_session(
     latest_cfg: Arc<Mutex<Option<config::ApiConfig>>>,
     config_rx: Arc<Mutex<mpsc::Receiver<config::ApiConfig>>>,
     audio_cmd_tx: std::sync::mpsc::Sender<AudioCmd>,
+    camera_handle: camera::CameraHandle,
     tools: Arc<tools::ToolRegistry>,
     event_tx: broadcast::Sender<AppEvent>,
     shared: Arc<Mutex<SharedState>>,
     mic_rx: Arc<Mutex<mpsc::Receiver<Vec<u8>>>>,
+    live_video_rx: Arc<Mutex<mpsc::Receiver<Vec<u8>>>>,
+    last_speech_epoch_ms: Arc<AtomicU64>,
     playback_slot: PlaybackSlot,
     speaker_queued: Arc<AtomicUsize>,
     confirm_rx: Arc<Mutex<mpsc::Receiver<ConfirmResponse>>>,
@@ -722,6 +805,7 @@ async fn run_session(
                     &config_rx,
                     &shared,
                     &audio_cmd_tx,
+                    &camera_handle,
                     &event_tx,
                 )
                 .await
@@ -748,6 +832,7 @@ async fn run_session(
                 &config_rx,
                 &shared,
                 &audio_cmd_tx,
+                &camera_handle,
                 &event_tx,
             )
             .await
@@ -761,6 +846,7 @@ async fn run_session(
 
         // Per-session isolated tool worker — aborted cleanly on disconnect so stale tool calls
         // can NEVER leak into a reconnected session.
+        let user_turn_seq = Arc::new(AtomicU64::new(0));
         let (tool_job_tx, mut tool_job_rx) = mpsc::channel::<(Vec<gemini::FunctionCall>, bool)>(16);
         let (tool_done_tx, mut tool_done_rx) = mpsc::channel::<ToolBatchOutcome>(16);
         let tool_worker_handle = {
@@ -768,10 +854,13 @@ async fn run_session(
             let event_tx_worker = event_tx.clone();
             let confirm_rx_worker = confirm_rx.clone();
             let playback_worker = playback_slot.clone();
+            let user_turn_seq_worker = Arc::clone(&user_turn_seq);
             tokio::spawn(async move {
+                let mut last_vision_capture: Option<(&'static str, u64, Instant)> = None;
                 while let Some((calls, mut saw_untrusted)) = tool_job_rx.recv().await {
                     let mut responses = Vec::new();
                     let mut vision_turns = Vec::new();
+                    let mut vision_is_camera = false;
 
                     for call in calls {
                         let args_str = call.args.to_string();
@@ -782,110 +871,128 @@ async fn run_session(
                             call.name, args_preview
                         )));
 
-                        // Play StartAck immediately ONLY for non-screen slow calls.
-                        // For screen-capture calls, the crisp ScreenCaptured shutter chime fires
-                        // AFTER capture completes so hearing the beep means it's 100% safe to Alt+Tab!
-                        let will_capture_screen = match call.name.as_str() {
-                            "study_solve" => {
-                                let src = call
-                                    .args
-                                    .get("source")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("screen");
-                                !matches!(src.to_ascii_lowercase().as_str(), "text" | "none")
-                            }
-                            "study_board" => {
-                                let art = call
-                                    .args
-                                    .get("art_mode")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false);
-                                let src = call
-                                    .args
-                                    .get("source")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(if art { "screen" } else { "text" });
-                                matches!(src.to_ascii_lowercase().as_str(), "screen" | "clipboard")
-                            }
-                            "generate_document" => {
-                                let src = call
-                                    .args
-                                    .get("source")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("text");
-                                matches!(src.to_ascii_lowercase().as_str(), "screen" | "clipboard")
-                            }
-                            _ => false,
-                        };
-                        if !will_capture_screen
-                            && matches!(
-                                call.name.as_str(),
-                                "generate_document" | "study_board" | "study_solve"
+                        let vision_medium = vision_capture_medium(&call.name, &call.args);
+                        let turn_seq = user_turn_seq_worker.load(Ordering::Relaxed);
+                        let loop_blocked = vision_medium.filter(|&medium| {
+                            is_vision_loop_repeat(
+                                last_vision_capture,
+                                medium,
+                                turn_seq,
+                                Instant::now(),
                             )
-                        {
-                            send_playback(
-                                &playback_worker,
-                                PlaybackCmd::Audio(synth_chime_pcm(ChimeKind::StartAck)),
-                            )
-                            .await;
-                        }
+                        });
 
-                        let decision =
-                            confirm::evaluate_tool_call(&call.name, &call.args, saw_untrusted);
-
-                        let result = match decision {
-                            PermissionDecision::Deny(reason) => {
-                                confirm::write_audit_log(&call.name, "DENIED_POLICY", &reason);
-                                tools::ToolResult::err(reason)
-                            }
-                            PermissionDecision::RequireConfirm { title, detail } => {
-                                let req_id = confirm::next_request_id();
-                                {
-                                    let mut rx = confirm_rx_worker.lock().await;
-                                    while rx.try_recv().is_ok() {}
+                        let result = if let Some(medium) = loop_blocked {
+                            tracing::warn!(
+                                "blocking duplicate vision tool '{}' (medium={medium}, same user turn within {}s)",
+                                call.name,
+                                VISION_LOOP_COOLDOWN_SECS
+                            );
+                            tools::ToolResult::ok(format!(
+                                "[VISION ALREADY CAPTURED — STOP CALLING TOOLS] A fresh high-resolution {medium} image was ALREADY captured and attached in your conversation seconds ago. DO NOT call study_solve, screen_process, camera_look, or any other tool again! Read the attached image and speak the final answer aloud right now in the user's language."
+                            ))
+                        } else {
+                            // Play StartAck immediately ONLY for non-media slow text calls.
+                            // For screen/clipboard/camera calls, the crisp ScreenCaptured shutter chime fires
+                            // AFTER capture completes! `study_board` emits its own StartAck only when slow REST starts.
+                            let will_capture_media = match call.name.as_str() {
+                                "study_solve" => {
+                                    let src = call
+                                        .args
+                                        .get("source")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("screen");
+                                    !matches!(src.to_ascii_lowercase().as_str(), "text" | "none")
                                 }
-                                let _ = event_tx_worker.send(AppEvent::ConfirmRequest {
-                                    request_id: req_id,
-                                    title: title.clone(),
-                                    detail: detail.clone(),
-                                });
-                                let _ = event_tx_worker.send(AppEvent::Log(format!(
-                                    "Waiting for confirmation: {title}"
-                                )));
+                                "generate_document" => {
+                                    let src = call
+                                        .args
+                                        .get("source")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("text");
+                                    matches!(
+                                        src.to_ascii_lowercase().as_str(),
+                                        "screen" | "clipboard" | "camera" | "webcam"
+                                    )
+                                }
+                                _ => false,
+                            };
+                            if !will_capture_media
+                                && matches!(call.name.as_str(), "generate_document" | "study_solve")
+                            {
+                                send_playback(
+                                    &playback_worker,
+                                    PlaybackCmd::Audio(synth_chime_pcm(ChimeKind::StartAck)),
+                                )
+                                .await;
+                            }
 
-                                let confirmed =
-                                    await_matching_confirm(&confirm_rx_worker, req_id).await;
-                                match confirmed {
-                                    Some(true) => {
-                                        confirm::write_audit_log(&call.name, "APPROVED", &detail);
-                                        let _ = event_tx_worker
-                                            .send(AppEvent::Log("Confirmed".to_string()));
-                                        execute_tool_isolated(&tools_worker, &call.name, call.args)
+                            let decision =
+                                confirm::evaluate_tool_call(&call.name, &call.args, saw_untrusted);
+
+                            match decision {
+                                PermissionDecision::Deny(reason) => {
+                                    confirm::write_audit_log(&call.name, "DENIED_POLICY", &reason);
+                                    tools::ToolResult::err(reason)
+                                }
+                                PermissionDecision::RequireConfirm { title, detail } => {
+                                    let req_id = confirm::next_request_id();
+                                    {
+                                        let mut rx = confirm_rx_worker.lock().await;
+                                        while rx.try_recv().is_ok() {}
+                                    }
+                                    let _ = event_tx_worker.send(AppEvent::ConfirmRequest {
+                                        request_id: req_id,
+                                        title: title.clone(),
+                                        detail: detail.clone(),
+                                    });
+                                    let _ = event_tx_worker.send(AppEvent::Log(format!(
+                                        "Waiting for confirmation: {title}"
+                                    )));
+
+                                    let confirmed =
+                                        await_matching_confirm(&confirm_rx_worker, req_id).await;
+                                    match confirmed {
+                                        Some(true) => {
+                                            confirm::write_audit_log(
+                                                &call.name, "APPROVED", &detail,
+                                            );
+                                            let _ = event_tx_worker
+                                                .send(AppEvent::Log("Confirmed".to_string()));
+                                            execute_tool_isolated(
+                                                &tools_worker,
+                                                &call.name,
+                                                call.args,
+                                            )
                                             .await
-                                    }
-                                    Some(false) => {
-                                        confirm::write_audit_log(
-                                            &call.name,
-                                            "DENIED_USER",
-                                            &detail,
-                                        );
-                                        let _ = event_tx_worker
-                                            .send(AppEvent::Log("Denied by user".to_string()));
-                                        tools::ToolResult::err("User denied this action.")
-                                    }
-                                    None => {
-                                        confirm::write_audit_log(&call.name, "TIMEOUT", &detail);
-                                        let _ = event_tx_worker.send(AppEvent::Log(
-                                            "Confirmation timed out".to_string(),
-                                        ));
-                                        tools::ToolResult::err(
-                                            "Confirmation timed out (90s). Action cancelled.",
-                                        )
+                                        }
+                                        Some(false) => {
+                                            confirm::write_audit_log(
+                                                &call.name,
+                                                "DENIED_USER",
+                                                &detail,
+                                            );
+                                            let _ = event_tx_worker
+                                                .send(AppEvent::Log("Denied by user".to_string()));
+                                            tools::ToolResult::err("User denied this action.")
+                                        }
+                                        None => {
+                                            confirm::write_audit_log(
+                                                &call.name, "TIMEOUT", &detail,
+                                            );
+                                            let _ = event_tx_worker.send(AppEvent::Log(
+                                                "Confirmation timed out".to_string(),
+                                            ));
+                                            tools::ToolResult::err(
+                                                "Confirmation timed out (90s). Action cancelled.",
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            PermissionDecision::Allow => {
-                                execute_tool_isolated(&tools_worker, &call.name, call.args).await
+                                PermissionDecision::Allow => {
+                                    execute_tool_isolated(&tools_worker, &call.name, call.args)
+                                        .await
+                                }
                             }
                         };
 
@@ -899,10 +1006,16 @@ async fn run_session(
                         // 3.1 Live's TRUE 1,120-token `MEDIA_RESOLUTION_HIGH` tiled vision instead
                         // of the ~256-token downscaled path used by video/functionResponse parts!
                         let (output, scheduling) = if let Some(jpeg) = result.image_jpeg {
+                            if let Some(medium) = vision_medium {
+                                last_vision_capture = Some((medium, turn_seq, Instant::now()));
+                                if medium == "camera" {
+                                    vision_is_camera = true;
+                                }
+                            }
                             vision_turns.push((jpeg, formatted));
                             (
                                 serde_json::json!({
-                                    "result": "High-resolution screenshot captured and delivered in the immediate user message."
+                                    "result": "High-resolution visual frame captured and delivered in the immediate user message."
                                 }),
                                 Some("SILENT".to_string()),
                             )
@@ -924,6 +1037,7 @@ async fn run_session(
                         .send(ToolBatchOutcome {
                             responses,
                             vision_turns,
+                            vision_is_camera,
                             saw_untrusted,
                         })
                         .await
@@ -946,10 +1060,16 @@ async fn run_session(
         let mut turn_audio_bytes: usize = 0;
         let mut turn_output_chars: usize = 0;
         let mut pending_vision_audio_check = false;
+        let mut last_vision_is_camera = false;
         let mut vision_audio_retries: u8 = 0;
         let mut tools_in_flight: usize = 0;
         let mut deferred_refresh = false;
         let mut last_sent_audio_level: f32 = -1.0;
+        let mut mic_chunks_seen: u64 = 0;
+        let mut mic_speech_logged = false;
+        let mut mic_zero_streak: u64 = 0;
+        let mut mic_silence_warned = false;
+        let mut mic_callback_warned = false;
         let session_started = Instant::now();
         let mut last_ping = Instant::now();
         let mut awaiting_response_since: Option<Instant> = None;
@@ -965,11 +1085,18 @@ async fn run_session(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let mut mic_guard = mic_rx.lock().await;
+        let mut video_guard = live_video_rx.lock().await;
         let mut int_guard = interrupt_rx.lock().await;
         let mut cfg_guard = config_rx.lock().await;
 
         loop {
             tokio::select! {
+                Some(jpeg) = video_guard.recv() => {
+                    if let Err(e) = session.send_image(&jpeg).await {
+                        tracing::warn!("send live camera frame failed: {e}");
+                    }
+                }
+
                 Some(mic_data) = mic_guard.recv() => {
                     let (is_muted, ptt_mode, ptt_active) = {
                         let s = shared.lock().await;
@@ -983,6 +1110,22 @@ async fn run_session(
                         .map(|&c| i16::from_le_bytes(c))
                         .collect();
                     let level = dsp::pcm_level(&samples);
+                    mic_chunks_seen += 1;
+                    if level == 0.0 {
+                        mic_zero_streak += 1;
+                        if !mic_silence_warned && mic_zero_streak == 250 {
+                            mic_silence_warned = true;
+                            tracing::warn!(
+                                "mic appears completely silent (250 zero-level chunks in a row — check selected Mic in Settings)"
+                            );
+                        }
+                    } else {
+                        mic_zero_streak = 0;
+                        if !mic_speech_logged && level > 0.018 {
+                            mic_speech_logged = true;
+                            tracing::info!("mic voice signal detected (level={level:.3})");
+                        }
+                    }
                     let ui_level = if is_muted || (ptt_mode && !ptt_active) {
                         0.0
                     } else {
@@ -1047,9 +1190,12 @@ async fn run_session(
                                 tracing::error!("send audio: {e}");
                                 break;
                             }
+                            last_speech_epoch_ms
+                                .store(camera::current_epoch_ms(), Ordering::Relaxed);
                             shared.lock().await.last_user_speech = Instant::now();
                         }
                         MicDecision::SendStreamEnd => {
+                            user_turn_seq.fetch_add(1, Ordering::Relaxed);
                             tracing::info!("sending audioStreamEnd — awaiting response");
                             if let Err(e) = session.send_audio_stream_end().await {
                                 tracing::warn!("send audioStreamEnd: {e}");
@@ -1098,7 +1244,7 @@ async fn run_session(
                                 .map(|&c| i16::from_le_bytes(c))
                                 .collect();
                             let level = dsp::pcm_level(&samples);
-                            echo_guard.note_output(level);
+                            echo_guard.note_output(level.max(0.08));
 
                             let visemes = dsp::pcm_visemes(&samples, RECV_SAMPLE_RATE);
                             if !visemes.is_empty() {
@@ -1118,7 +1264,9 @@ async fn run_session(
                         }
 
                         gemini::GeminiEvent::InputTranscript(text) => {
+                            user_turn_seq.fetch_add(1, Ordering::Relaxed);
                             saw_untrusted_in_turn = false;
+                            tracing::debug!("user transcript: {}", truncate_chars(&text, 120));
                             let _ = event_tx.send(AppEvent::Log(format!("User: {text}")));
                             shared.lock().await.push_turn("user", &text);
                         }
@@ -1168,15 +1316,22 @@ async fn run_session(
                                 tracing::warn!(
                                     "Gemini Live vision turn ended with 0 audio bytes (had_transcript={had_text}) — nudging spoken readback"
                                 );
-                                let nudge = if had_text {
-                                    "Hãy đọc to câu trả lời vừa rồi thành tiếng thật tự nhiên và ngắn gọn (không đọc ký hiệu LaTeX hay markdown)."
+                                let frame_label = if last_vision_is_camera {
+                                    "ảnh từ camera vừa gửi"
                                 } else {
-                                    "Hãy nhìn kỹ ảnh màn hình vừa gửi và trả lời câu hỏi của người dùng thành tiếng bằng giọng nói tự nhiên, ngắn gọn (không dùng LaTeX hay markdown)."
+                                    "ảnh màn hình vừa gửi"
+                                };
+                                let nudge = if had_text {
+                                    "Hãy đọc to câu trả lời vừa rồi thành tiếng thật tự nhiên và ngắn gọn (không đọc ký hiệu LaTeX hay markdown). TUYỆT ĐỐI KHÔNG gọi bất kỳ tool nào (không gọi clipboard_read, study_solve, camera_look, screen_process).".to_string()
+                                } else {
+                                    format!(
+                                        "Hãy nhìn kỹ {frame_label} và trả lời câu hỏi của người dùng thành tiếng bằng giọng nói tự nhiên, ngắn gọn (không dùng LaTeX hay markdown). TUYỆT ĐỐI KHÔNG gọi bất kỳ tool nào (không gọi clipboard_read, study_solve, camera_look, screen_process)."
+                                    )
                                 };
                                 let now = Instant::now();
                                 awaiting_response_since = Some(now);
                                 response_timer = Some(now);
-                                let _ = session.send_text(nudge).await;
+                                let _ = session.send_text(&nudge).await;
                                 continue;
                             }
                             saw_untrusted_in_turn = false;
@@ -1196,6 +1351,7 @@ async fn run_session(
 
                         gemini::GeminiEvent::ToolCall(calls) => {
                             awaiting_response_since = None;
+                            echo_guard.on_model_response_started();
                             if let Some(t0) = response_timer.take() {
                                 tracing::info!(
                                     "tool call dispatched in {}ms",
@@ -1276,6 +1432,7 @@ async fn run_session(
                     if has_silent_vision {
                         ignore_next_silent_turn_complete += 1;
                         pending_vision_audio_check = true;
+                        last_vision_is_camera = outcome.vision_is_camera;
                         vision_audio_retries = 0;
                         turn_audio_bytes = 0;
                         turn_output_chars = 0;
@@ -1304,6 +1461,7 @@ async fn run_session(
 
                 Some(new_cfg) = cfg_guard.recv() => {
                     let old_ptt = cfg.push_to_talk();
+                    let mic_changed = cfg.input_device != new_cfg.input_device;
                     let reconnect = apply_config_update(
                         &mut cfg,
                         new_cfg,
@@ -1311,9 +1469,17 @@ async fn run_session(
                         &latest_cfg,
                         &shared,
                         &audio_cmd_tx,
+                        &camera_handle,
                         &event_tx,
                     )
                     .await;
+                    if mic_changed {
+                        mic_chunks_seen = 0;
+                        mic_speech_logged = false;
+                        mic_zero_streak = 0;
+                        mic_silence_warned = false;
+                        mic_callback_warned = false;
+                    }
                     proactive.set_enabled(cfg.proactive_audio());
                     if old_ptt != cfg.push_to_talk() {
                         echo_guard.reset();
@@ -1360,6 +1526,15 @@ async fn run_session(
                 }
 
                 _ = tick.tick() => {
+                    if !mic_callback_warned
+                        && mic_chunks_seen == 0
+                        && session_started.elapsed().as_secs() >= 5
+                    {
+                        mic_callback_warned = true;
+                        tracing::warn!(
+                            "no audio frames received from selected microphone after 5s"
+                        );
+                    }
                     // Keep WebSocket alive during quiet periods and detect dead TCP sockets
                     if last_ping.elapsed().as_secs() >= WS_PING_INTERVAL_SECS {
                         last_ping = Instant::now();
@@ -1438,6 +1613,7 @@ async fn run_session(
         tool_worker_handle.abort();
         let _ = event_tx.send(AppEvent::TaskProgress(None));
         drop(mic_guard);
+        drop(video_guard);
         drop(int_guard);
         drop(cfg_guard);
 
@@ -1478,6 +1654,7 @@ async fn run_session(
             &config_rx,
             &shared,
             &audio_cmd_tx,
+            &camera_handle,
             &event_tx,
         )
         .await
@@ -1589,5 +1766,81 @@ async fn await_matching_confirm(
             Ok(Some(_stale)) => continue,
             Ok(None) | Err(_) => return None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vision_capture_medium_maps_tools_and_sources() {
+        assert_eq!(
+            vision_capture_medium("screen_process", &serde_json::json!({})),
+            Some("screen")
+        );
+        assert_eq!(
+            vision_capture_medium("camera_look", &serde_json::json!({})),
+            Some("camera")
+        );
+        assert_eq!(
+            vision_capture_medium("study_solve", &serde_json::json!({"question": "2+2"})),
+            Some("screen")
+        );
+        assert_eq!(
+            vision_capture_medium("study_solve", &serde_json::json!({"source": "screen"})),
+            Some("screen")
+        );
+        assert_eq!(
+            vision_capture_medium("study_solve", &serde_json::json!({"source": "camera"})),
+            Some("camera")
+        );
+        assert_eq!(
+            vision_capture_medium("study_solve", &serde_json::json!({"source": "webcam"})),
+            Some("camera")
+        );
+        assert_eq!(
+            vision_capture_medium("study_solve", &serde_json::json!({"source": "clipboard"})),
+            Some("clipboard")
+        );
+        assert_eq!(
+            vision_capture_medium("study_solve", &serde_json::json!({"source": "text"})),
+            None
+        );
+        assert_eq!(
+            vision_capture_medium("web_search", &serde_json::json!({"query": "rust"})),
+            None
+        );
+    }
+
+    #[test]
+    fn is_vision_loop_repeat_blocks_only_same_medium_and_turn_within_cooldown() {
+        let t0 = Instant::now();
+        let last = Some(("screen", 5_u64, t0));
+
+        assert!(is_vision_loop_repeat(
+            last,
+            "screen",
+            5,
+            t0 + Duration::from_secs(2)
+        ));
+        assert!(!is_vision_loop_repeat(
+            last,
+            "screen",
+            6,
+            t0 + Duration::from_secs(2)
+        ));
+        assert!(!is_vision_loop_repeat(
+            last,
+            "camera",
+            5,
+            t0 + Duration::from_secs(2)
+        ));
+        assert!(!is_vision_loop_repeat(
+            last,
+            "screen",
+            5,
+            t0 + Duration::from_secs(VISION_LOOP_COOLDOWN_SECS)
+        ));
     }
 }

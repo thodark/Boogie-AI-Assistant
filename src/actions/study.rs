@@ -15,9 +15,14 @@ use super::{param, tool};
 
 const PRO_MODEL: &str = "gemini-3.1-pro-preview";
 const FLASH_MODEL: &str = "gemini-2.5-flash";
-// Only use genuinely fast REST models (removed congested preview/lite endpoints that hung 24s-65s).
-// If FLASH_MODEL hits daily 429 or >14s timeout, callers drop in 0ms into Direct Live Vision / Direct Board!
-const FAST_FALLBACK_MODELS: &[&str] = &[FLASH_MODEL];
+// Fast multi-bucket REST cascade across independent free-tier model buckets so Study Visual /
+// Study Brain stays responsive even if gemini-2.5-flash hits its daily quota or transient 503.
+const FAST_FALLBACK_MODELS: &[&str] = &[
+    FLASH_MODEL,
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemma-4-26b-a4b-it",
+];
 // Dedicated high-output multi-bucket cascade for Document Studio (PDF/Word/Excel authoring).
 // Each model sits in an independent free-tier quota bucket so exhausting gemini-2.5-flash (20/day)
 // seamlessly rotates to fast 32K-65K output models instead of falling back to a stubby Live tool arg!
@@ -54,16 +59,16 @@ fn study_http_client(fast_lane: bool) -> &'static reqwest::Client {
     if fast_lane {
         FAST_HTTP_CLIENT.get_or_init(|| {
             reqwest::Client::builder()
-                .timeout(Duration::from_secs(12))
-                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(20))
+                .connect_timeout(Duration::from_secs(6))
                 .build()
                 .unwrap_or_default()
         })
     } else {
         STUDY_HTTP_CLIENT.get_or_init(|| {
             reqwest::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(20))
+                .connect_timeout(Duration::from_secs(6))
                 .build()
                 .unwrap_or_default()
         })
@@ -325,7 +330,11 @@ fn mark_pro_rate_limited() {
     }
 }
 
-pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEvent>) {
+pub fn register(
+    registry: &mut ToolRegistry,
+    event_tx: broadcast::Sender<AppEvent>,
+    camera: crate::camera::CameraHandle,
+) {
     registry.register(
         tool(
             "study_solve",
@@ -333,7 +342,8 @@ pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEven
              school (Cấp 1), Middle school (Cấp 2), High school (Cấp 3 / THPTQG) up to University \
              (Đại học): Math, Physics, Chemistry, Biology, Programming/IT/SQL, English/Languages, \
              Literature, History, Geography, Economics, Engineering, Medicine, etc. \
-             Captures lossless full-resolution PNG of the screen or clipboard snip (Win+Shift+S), \
+             Captures lossless full-resolution PNG of the screen, clipboard snip (Win+Shift+S), \
+             or webcam photo of physical paper/notebooks (source='camera'), \
              runs high-resolution OCR + step-by-step deep thinking + double-check verification \
              so signs (+/-), exponents, fractions, and final answers are accurate. \
              IMPORTANT: ALWAYS speak ONE brief natural sentence aloud FIRST (e.g. 'Đợi mình chút, \
@@ -355,7 +365,7 @@ pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEven
                     param(
                         "source",
                         "string",
-                        "Where the problem is: 'screen' (capture lossless full-res screen — default when referring to screen/exercise/photo), 'clipboard' (read exact snipped image from Win+Shift+S clipboard), or 'text' (spoken/text question with no image needed)",
+                        "Where the problem is: 'screen' (capture lossless full-res screen — default when referring to screen/exercise/photo), 'clipboard' (read exact snipped image from Win+Shift+S clipboard), 'camera' (capture from webcam for physical paper homework, books, or handwritten work held in front of the camera), or 'text' (spoken/text question with no image needed)",
                     ),
                 ),
                 (
@@ -403,7 +413,8 @@ pub fn register(registry: &mut ToolRegistry, event_tx: broadcast::Sender<AppEven
         ),
         Box::new(move |args| {
             let tx = event_tx.clone();
-            Box::pin(study_solve_handler(args, tx))
+            let cam = camera.clone();
+            Box::pin(study_solve_handler(args, tx, cam))
         }),
     );
 }
@@ -717,6 +728,7 @@ async fn call_gemini_study(
     // Pass API key via x-goog-api-key header (never in URL) so error logs can never leak keys.
     let url =
         format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
+    let is_gemma = model.starts_with("gemma-");
 
     let mut parts = Vec::new();
     if let Some(img) = image {
@@ -728,17 +740,37 @@ async fn call_gemini_study(
             }
         }));
     }
-    parts.push(json!({ "text": user_prompt }));
+    if is_gemma {
+        parts.push(json!({ "text": format!("{system_prompt}\n\n---\n\n{user_prompt}") }));
+    } else {
+        parts.push(json!({ "text": user_prompt }));
+    }
 
     // Build graceful config cascade: full (high media + thinking) -> thinking -> basic.
     // Note: Keep thinkingBudget modest relative to maxOutputTokens so JSON outputs never truncate!
     let mut gen_configs = Vec::new();
-    if let Some(budget) = thinking_budget {
-        if image.is_some() {
+    if is_gemma {
+        gen_configs.push(json!({
+            "temperature": 0.15,
+            "maxOutputTokens": max_output_tokens.min(16_384)
+        }));
+    } else {
+        if let Some(budget) = thinking_budget {
+            if image.is_some() {
+                let mut c = json!({
+                    "temperature": 0.15,
+                    "maxOutputTokens": max_output_tokens,
+                    "mediaResolution": "MEDIA_RESOLUTION_HIGH",
+                    "thinkingConfig": { "thinkingBudget": budget }
+                });
+                if json_mode {
+                    c["responseMimeType"] = json!("application/json");
+                }
+                gen_configs.push(c);
+            }
             let mut c = json!({
                 "temperature": 0.15,
                 "maxOutputTokens": max_output_tokens,
-                "mediaResolution": "MEDIA_RESOLUTION_HIGH",
                 "thinkingConfig": { "thinkingBudget": budget }
             });
             if json_mode {
@@ -746,38 +778,31 @@ async fn call_gemini_study(
             }
             gen_configs.push(c);
         }
-        let mut c = json!({
+        let mut cfg_basic = json!({
             "temperature": 0.15,
-            "maxOutputTokens": max_output_tokens,
-            "thinkingConfig": { "thinkingBudget": budget }
+            "maxOutputTokens": max_output_tokens
         });
         if json_mode {
-            c["responseMimeType"] = json!("application/json");
+            cfg_basic["responseMimeType"] = json!("application/json");
         }
-        gen_configs.push(c);
+        gen_configs.push(cfg_basic);
     }
-    let mut cfg_basic = json!({
-        "temperature": 0.15,
-        "maxOutputTokens": max_output_tokens
-    });
-    if json_mode {
-        cfg_basic["responseMimeType"] = json!("application/json");
-    }
-    gen_configs.push(cfg_basic);
 
     let mut last_err = (0u16, "no attempt".to_string());
 
     for (attempt, gen_cfg) in gen_configs.iter().enumerate() {
-        let body = json!({
-            "systemInstruction": {
-                "parts": [{ "text": system_prompt }]
-            },
+        let mut body = json!({
             "contents": [{
                 "role": "user",
                 "parts": parts
             }],
             "generationConfig": gen_cfg
         });
+        if !is_gemma {
+            body["systemInstruction"] = json!({
+                "parts": [{ "text": system_prompt }]
+            });
+        }
 
         let started = Instant::now();
         let resp = match study_http_client(fast_lane)
@@ -1191,29 +1216,48 @@ fn build_spoken_vision_prompt(
     level: &str,
     mode: &str,
 ) -> String {
+    let is_webcam = source_desc.starts_with("Webcam");
     if language.to_ascii_lowercase().contains("viet") {
+        let kind = if is_webcam {
+            "ảnh chụp từ webcam/camera mới nhất (vật/tài liệu trước camera)"
+        } else {
+            "ảnh chụp màn hình mới nhất"
+        };
         format!(
-            "Đây là ảnh chụp màn hình mới nhất (lần chụp #{capture_id}, {source_desc}). \
+            "TUYỆT ĐỐI KHÔNG gọi lại study_solve, screen_process, camera_look hay bất kỳ tool nào khác — \
+             ảnh đã đính kèm ngay ở đây, hãy đọc ảnh và trả lời thành tiếng ngay lập tức! \
+             Đây là {kind} (lần chụp #{capture_id}, {source_desc}). \
              Bỏ qua hoàn toàn mọi ảnh hay tab cũ trước đó và chỉ nhìn ảnh này. \
-             Hãy đọc thật kỹ đề bài và 4 đáp án A, B, C, D trên ảnh cho yêu cầu \"{question}\" \
+             Hãy đọc thật kỹ đề bài và các đáp án A, B, C, D (nếu có) trên ảnh cho yêu cầu \"{question}\" \
              (cấp học: {level}, chế độ: {mode}), kiểm tra cẩn thận từng dấu cộng trừ và đối chiếu khớp đúng \
-             1 trong 4 đáp án có trên ảnh — nếu ký tự nào quá nhỏ hoặc mờ không chắc chắn 100% thì báo thật để người dùng phóng to thay vì đoán bừa. \
+             với những gì hiển thị trên ảnh — nếu ký tự nào quá nhỏ hoặc mờ không chắc chắn 100% thì báo thật để người dùng đưa lại gần / phóng to thay vì đoán bừa. \
              Hãy NÓI THÀNH TIẾNG thật tự nhiên, rõ ràng và gọn trong 2 đến 4 câu bằng tiếng Việt, \
              tuyệt đối không viết ký hiệu LaTeX hay markdown."
         )
     } else {
+        let kind = if is_webcam {
+            "latest webcam camera frame (showing what is held in front of the user's camera)"
+        } else {
+            "latest screenshot"
+        };
         format!(
-            "This is the latest screenshot (capture #{capture_id}, {source_desc}). \
-             Ignore all earlier screenshots or tabs and read only this image. \
-             Carefully read the exact question and all visible A, B, C, D choices for \"{question}\" \
-             (level: {level}, mode: {mode}), double-check every sign and number so your result matches one of the visible options \
-             (if any digit is genuinely too small or blurry, tell the user to zoom in instead of guessing). \
+            "DO NOT call study_solve, screen_process, camera_look, or any other tool again — \
+             the image is ALREADY attached right here; read it and answer aloud immediately! \
+             This is the {kind} (capture #{capture_id}, {source_desc}). \
+             Ignore all earlier frames or tabs and read only this image. \
+             Carefully read the exact question and any visible options for \"{question}\" \
+             (level: {level}, mode: {mode}), double-check every sign and number \
+             (if any digit is genuinely too small or blurry, tell the user to hold it closer or zoom in instead of guessing). \
              SPEAK ALOUD naturally and concisely in 2 to 4 sentences in {language} — do not output LaTeX or markdown formatting."
         )
     }
 }
 
-async fn study_solve_handler(args: Value, event_tx: broadcast::Sender<AppEvent>) -> ToolResult {
+async fn study_solve_handler(
+    args: Value,
+    event_tx: broadcast::Sender<AppEvent>,
+    camera: crate::camera::CameraHandle,
+) -> ToolResult {
     let question = args
         .get("question")
         .and_then(|v| v.as_str())
@@ -1284,16 +1328,28 @@ async fn study_solve_handler(args: Value, event_tx: broadcast::Sender<AppEvent>)
         .map(ToString::to_string)
         .unwrap_or_else(|| crate::config::detect_language(&crate::config::load_memory()));
 
-    // 1. Capture high-resolution screen/clipboard image (shutter beep fires at ~25ms before encode!)
+    // 1. Capture high-resolution screen/clipboard/camera image (shutter beep fires right on capture!)
+    let initial_stage = match source.as_str() {
+        "camera" | "webcam" => "Bước 1/3 · Đang chụp ảnh từ camera...",
+        "clipboard" => "Bước 1/3 · Đang đọc ảnh từ clipboard...",
+        "text" | "none" => "Bước 1/3 · Đang phân tích đề bài...",
+        _ => "Bước 1/3 · Đang chụp màn hình...",
+    };
     let progress_guard = crate::actions::documents::TaskProgressGuard::new(
         event_tx.clone(),
         "Study Brain",
-        "Bước 1/3 · Đang chụp màn hình...",
+        initial_stage,
         0.20,
         truncate_chars(&question, 54),
     );
     let captured: Option<CapturedImage> = match source.as_str() {
         "text" | "none" => None,
+        "camera" | "webcam" => {
+            match crate::camera::capture_camera_for_study(&camera, &event_tx).await {
+                Ok(img) => Some(img),
+                Err(e) => return ToolResult::err(e),
+            }
+        }
         "clipboard" => {
             let tx_cap = event_tx.clone();
             match tokio::task::spawn_blocking(move || capture_clipboard_png(Some(&tx_cap))).await {
@@ -1481,7 +1537,8 @@ mod tests {
     #[test]
     fn model_chain_respects_study_brain_mode() {
         let flash_chain = select_model_chain(StudyBrainMode::Flash);
-        assert_eq!(flash_chain, vec![FLASH_MODEL]);
+        assert_eq!(flash_chain.first().copied(), Some(FLASH_MODEL));
+        assert!(flash_chain.len() >= 2);
 
         let pro_chain = select_model_chain(StudyBrainMode::Pro);
         assert_eq!(pro_chain.first().copied(), Some(PRO_MODEL));
@@ -1690,5 +1747,24 @@ mod tests {
         let uni = build_study_system_prompt("math", "university", "check", "Vietnamese");
         assert!(uni.contains("UNIVERSITY"));
         assert!(uni.contains("CHECK STUDENT WORK"));
+    }
+
+    #[test]
+    fn spoken_vision_prompt_forbids_repeat_tool_calls() {
+        let vi =
+            build_spoken_vision_prompt(1, "Screen #0", "Giải câu 1", "Vietnamese", "high", "solve");
+        assert!(vi.contains("TUYỆT ĐỐI KHÔNG gọi lại study_solve"));
+        assert!(vi.contains("study_solve"));
+
+        let en = build_spoken_vision_prompt(
+            2,
+            "Webcam HD",
+            "Solve question 2",
+            "English",
+            "university",
+            "solve",
+        );
+        assert!(en.contains("DO NOT call study_solve"));
+        assert!(en.contains("study_solve"));
     }
 }

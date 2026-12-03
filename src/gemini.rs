@@ -296,7 +296,10 @@ impl LiveSession {
                 "inputAudioTranscription": {},
                 "sessionResumption": {},
                 "contextWindowCompression": {
-                    "slidingWindow": {}
+                    "triggerTokens": 16000,
+                    "slidingWindow": {
+                        "targetTokens": 8000
+                    }
                 }
             }
         });
@@ -344,8 +347,7 @@ impl LiveSession {
         self.send_json(&msg).await
     }
 
-    /// Sends a JPEG vision frame into Gemini Live `realtimeInput.video` (legacy streaming channel).
-    #[allow(dead_code)]
+    /// Sends a JPEG vision frame into Gemini Live `realtimeInput.video` (streaming Live Camera channel).
     pub async fn send_image(&mut self, jpeg_bytes: &[u8]) -> Result<(), String> {
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg_bytes);
